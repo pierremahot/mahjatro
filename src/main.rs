@@ -2675,7 +2675,44 @@ impl LayoutProfile {
     }
 }
 
-const APP_VERSION: &str = "v16";
+const APP_VERSION: &str = "v17";
+
+/// Draws a subtle version watermark along the bottom edge of every screen.
+fn draw_version_watermark(sw: f32, sh: f32, state: GameState, layout: LayoutProfile) {
+    let label = format!("Mahjatro {APP_VERSION}");
+    let fs = if layout.phone_mode || sw < 920.0 {
+        13.0
+    } else {
+        15.0
+    };
+    let dims = measure_text(&label, None, fs as u16, 1.0);
+    let (x, y) = match state {
+        GameState::Classic => {
+            if layout.portrait || sw < 680.0 {
+                (sw - dims.width - 10.0, sh - 102.0 - 6.0)
+            } else if layout.phone_mode || sw < 980.0 || sh < 480.0 {
+                (sw - dims.width - 10.0, sh - 48.0 - 6.0)
+            } else {
+                (sw - dims.width - 12.0, sh - 7.0)
+            }
+        }
+        GameState::Ascension => {
+            if layout.portrait || sw < 680.0 {
+                (sw - dims.width - 10.0, sh - 90.0 - 68.0 - 6.0)
+            } else if layout.phone_mode || sw < 1040.0 || sh < 520.0 {
+                (sw - 98.0 - dims.width - 8.0, sh - 48.0 - 6.0)
+            } else {
+                (sw - dims.width - 12.0, sh - 7.0)
+            }
+        }
+        GameState::Menu
+        | GameState::ClassicSelect
+        | GameState::AscensionSelect
+        | GameState::Shop => (sw - dims.width - 10.0, sh - 6.0),
+    };
+    draw_text(&label, x + 1.0, y + 1.0, fs, Color::from_rgba(0, 0, 0, 78));
+    draw_text(&label, x, y, fs, Color::from_rgba(232, 244, 236, 110));
+}
 
 #[macroquad::main(window_conf)]
 async fn main() {
@@ -3176,14 +3213,14 @@ async fn main() {
 
                 let footer = if stacked {
                     format!(
-                        "Save v{} | {} Unlock | {} | {APP_VERSION}",
+                        "Save v{} | {} Unlock | {}",
                         save::CURRENT_SAVE_VERSION,
                         UnlockCondition::all().len(),
                         layout.device_label()
                     )
                 } else {
                     format!(
-                        "Sauvegarde locale v{}  |  {} Defis Unlock  |  {}  |  Mahjatro {APP_VERSION}",
+                        "Sauvegarde locale v{}  |  {} Defis Unlock  |  {}",
                         save::CURRENT_SAVE_VERSION,
                         UnlockCondition::all().len(),
                         layout.device_label()
@@ -3192,7 +3229,7 @@ async fn main() {
                 draw_centered_wrapped_text(
                     &footer,
                     sw * 0.5,
-                    sh - 18.0,
+                    sh - 24.0,
                     sw - 24.0,
                     if stacked { 14.0 } else { 18.0 },
                     20.0,
@@ -6630,6 +6667,8 @@ async fn main() {
                 }
             }
         }
+
+        draw_version_watermark(sw, sh, state, layout);
 
         next_frame().await;
     }
