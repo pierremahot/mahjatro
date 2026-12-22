@@ -1,0 +1,13 @@
+[package]
+name = "mahjatro"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+macroquad = "0.4.16"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+macroquad = { version = "0.4.16", features = ["audio"] }
+
+[features]
+native-audio = ["macroquad/audio"]

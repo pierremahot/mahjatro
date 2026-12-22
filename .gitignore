@@ -1,0 +1,5 @@
+/target
+/dist
+/.mahjatro_save
+.DS_Store
+*.swp

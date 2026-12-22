@@ -1,0 +1,3063 @@
+use macroquad::prelude::*;
+use crate::tiles::{
+    draw_power_tile_25d, draw_tile_25d, DragonKind, Suit, TileAssets, TileKind, TileMaterial,
+    VisualSettings, WindDir,
+};
+
+/// Wraps `text` into lines that fit within `max_w` pixels at `font_size`.
+pub fn wrap_text(text: &str, max_w: f32, font_size: f32) -> Vec<String> {
+    let max_w = max_w.max(24.0);
+    let mut lines = Vec::new();
+    for para in text.split('\n') {
+        let mut current = String::new();
+        for word in para.split_whitespace() {
+            let candidate = if current.is_empty() {
+                word.to_string()
+            } else {
+                format!("{current} {word}")
+            };
+            let dims = measure_text(&candidate, None, font_size as u16, 1.0);
+            if dims.width <= max_w || current.is_empty() {
+                current = candidate;
+            } else {
+                lines.push(current);
+                current = word.to_string();
+            }
+        }
+        if !current.is_empty() {
+            lines.push(current);
+        }
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
+}
+
+/// Draws left-aligned wrapped text and returns the Y baseline below the last line.
+pub fn draw_wrapped_text(
+    text: &str,
+    x: f32,
+    y: f32,
+    max_w: f32,
+    font_size: f32,
+    line_h: f32,
+    color: Color,
+) -> f32 {
+    let lines = wrap_text(text, max_w, font_size);
+    let mut cy = y;
+    for line in lines {
+        draw_text(&line, x, cy, font_size, color);
+        cy += line_h;
+    }
+    cy
+}
+
+/// Draws horizontally centered wrapped text around `cx` and returns the Y baseline below the last line.
+pub fn draw_centered_wrapped_text(
+    text: &str,
+    cx: f32,
+    y: f32,
+    max_w: f32,
+    font_size: f32,
+    line_h: f32,
+    color: Color,
+) -> f32 {
+    let lines = wrap_text(text, max_w, font_size);
+    let mut cy = y;
+    for line in lines {
+        let dims = measure_text(&line, None, font_size as u16, 1.0);
+        draw_text(&line, cx - dims.width * 0.5, cy, font_size, color);
+        cy += line_h;
+    }
+    cy
+}
+
+/// Draws a crisp floating tooltip clamped inside the viewport bounds.
+pub fn draw_tooltip(
+    anchor_x: f32,
+    anchor_y: f32,
+    title: &str,
+    subtitle: &str,
+    body: &str,
+    accent: Color,
+) {
+    let sw = screen_width();
+    let sh = screen_height();
+    let max_text_w = 276.0;
+    let body_lines = wrap_text(body, max_text_w, 17.0);
+    let title_lines = wrap_text(title, max_text_w, 20.0);
+
+    let box_w = max_text_w + 32.0;
+    let box_h = 26.0
+        + title_lines.len() as f32 * 23.0
+        + if subtitle.is_empty() { 0.0 } else { 20.0 }
+        + body_lines.len() as f32 * 21.0
+        + 14.0;
+
+    let margin = 12.0;
+    let mut bx = anchor_x - box_w * 0.5;
+    let mut by = anchor_y + 12.0;
+    if bx < margin {
+        bx = margin;
+    }
+    if bx + box_w > sw - margin {
+        bx = sw - margin - box_w;
+    }
+    if by + box_h > sh - margin {
+        by = (anchor_y - box_h - 12.0).max(margin);
+    }
+
+    draw_rectangle(
+        bx + 4.0,
+        by + 5.0,
+        box_w,
+        box_h,
+        Color::from_rgba(2, 6, 5, 175),
+    );
+    draw_rectangle(bx, by, box_w, box_h, Color::from_rgba(16, 34, 26, 250));
+    draw_rectangle(bx, by, box_w, 6.0, accent);
+    draw_rectangle_lines(bx, by, box_w, box_h, 2.0, Color::from_rgba(232, 198, 92, 240));
+
+    let mut cy = by + 28.0;
+    for line in title_lines {
+        draw_text(&line, bx + 16.0, cy, 20.0, Color::from_rgba(255, 232, 134, 255));
+        cy += 23.0;
+    }
+    if !subtitle.is_empty() {
+        draw_text(
+            subtitle,
+            bx + 16.0,
+            cy - 2.0,
+            15.0,
+            Color::from_rgba(196, 214, 202, 225),
+        );
+        cy += 20.0;
+    }
+    for line in body_lines {
+        draw_text(&line, bx + 16.0, cy, 17.0, Color::from_rgba(240, 246, 240, 245));
+        cy += 21.0;
+    }
+}
+
+pub struct Button {
+    pub rect: Rect,
+    pub label: String,
+    pub bg: Color,
+    pub hover_bg: Color,
+    pub text_col: Color,
+    pub enabled: bool,
+}
+
+impl Button {
+    pub fn new(rect: Rect, label: impl Into<String>, bg: Color) -> Self {
+        let hover_bg = Color::new(
+            (bg.r + 0.10).min(1.0),
+            (bg.g + 0.10).min(1.0),
+            (bg.b + 0.10).min(1.0),
+            bg.a,
+        );
+        Self {
+            rect,
+            label: label.into(),
+            bg,
+            hover_bg,
+            text_col: Color::from_rgba(248, 245, 234, 255),
+            enabled: true,
+        }
+    }
+
+    pub fn is_hovered(&self) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        let (mx, my) = mouse_position();
+        self.rect.contains(Vec2::new(mx, my))
+    }
+
+    pub fn draw_and_check(&self) -> bool {
+        let hovered = self.is_hovered();
+        let pressed = hovered && is_mouse_button_pressed(MouseButton::Left);
+
+        let fill = if !self.enabled {
+            Color::from_rgba(62, 70, 66, 200)
+        } else if hovered {
+            self.hover_bg
+        } else {
+            self.bg
+        };
+
+        draw_rectangle(
+            self.rect.x + 2.0,
+            self.rect.y + 3.0,
+            self.rect.w,
+            self.rect.h,
+            Color::from_rgba(6, 12, 10, 120),
+        );
+        draw_rectangle(self.rect.x, self.rect.y, self.rect.w, self.rect.h, fill);
+
+        let border = if !self.enabled {
+            Color::from_rgba(95, 105, 100, 180)
+        } else if hovered {
+            Color::from_rgba(255, 214, 92, 255)
+        } else {
+            Color::from_rgba(210, 196, 154, 180)
+        };
+        draw_rectangle_lines(
+            self.rect.x,
+            self.rect.y,
+            self.rect.w,
+            self.rect.h,
+            2.5,
+            border,
+        );
+
+        let fs = (self.rect.h * 0.44).clamp(15.0, 28.0);
+        let dims = measure_text(&self.label, None, fs as u16, 1.0);
+        let tx = self.rect.x + (self.rect.w - dims.width) * 0.5;
+        let ty = self.rect.y + (self.rect.h + dims.height * 0.65) * 0.5;
+        let tcol = if self.enabled {
+            self.text_col
+        } else {
+            Color::from_rgba(155, 160, 155, 200)
+        };
+        draw_text(&self.label, tx, ty, fs, tcol);
+
+        pressed
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct FloatingText {
+    pub text: String,
+    pub x: f32,
+    pub y: f32,
+    pub vy: f32,
+    pub life: f32,
+    pub max_life: f32,
+    pub color: Color,
+    pub font_size: f32,
+}
+
+impl FloatingText {
+    pub fn new(text: impl Into<String>, x: f32, y: f32, color: Color, font_size: f32) -> Self {
+        Self {
+            text: text.into(),
+            x,
+            y,
+            vy: -56.0,
+            life: 1.2,
+            max_life: 1.2,
+            color,
+            font_size,
+        }
+    }
+
+    pub fn update_and_draw(items: &mut Vec<FloatingText>, dt: f32) {
+        items.retain_mut(|ft| {
+            ft.life -= dt;
+            ft.y += ft.vy * dt;
+            ft.vy *= 0.96;
+            if ft.life <= 0.0 {
+                return false;
+            }
+            let progress = 1.0 - (ft.life / ft.max_life);
+            let alpha = (ft.life / ft.max_life).clamp(0.0, 1.0);
+            let pop_scale = if progress < 0.18 {
+                1.0 + (1.0 - progress / 0.18) * 0.28
+            } else {
+                1.0
+            };
+            let fs = ft.font_size * pop_scale;
+            let col = Color::new(ft.color.r, ft.color.g, ft.color.b, alpha);
+            let shadow = Color::new(0.03, 0.05, 0.04, alpha * 0.9);
+            let dims = measure_text(&ft.text, None, fs as u16, 1.0);
+            let tx = ft.x - dims.width * 0.5;
+            draw_text(&ft.text, tx + 2.0, ft.y + 2.0, fs, shadow);
+            draw_text(&ft.text, tx, ft.y, fs, col);
+            true
+        });
+    }
+}
+
+/// Visual burst particles (golden sparks, jade petals) on tile removal and level clears.
+#[derive(Clone, Debug)]
+pub struct Particle {
+    pub x: f32,
+    pub y: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub size: f32,
+    pub life: f32,
+    pub max_life: f32,
+    pub color: Color,
+}
+
+impl Particle {
+    pub fn spawn_burst(
+        list: &mut Vec<Particle>,
+        cx: f32,
+        cy: f32,
+        count: usize,
+        base_col: Color,
+        speed_scale: f32,
+    ) {
+        let mut seed = ((cx as u32).wrapping_mul(73856093))
+            ^ ((cy as u32).wrapping_mul(19349663))
+            ^ ((get_time() * 10000.0) as u32);
+        let mut next_f = || -> f32 {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((seed >> 8) as f32) / ((1u32 << 24) as f32)
+        };
+
+        for i in 0..count {
+            let angle =
+                (i as f32 / count as f32) * std::f32::consts::TAU + (next_f() - 0.5) * 0.45;
+            let speed = (65.0 + next_f() * 165.0) * speed_scale;
+            let life = 0.45 + next_f() * 0.50;
+            let col = if i % 3 == 0 {
+                Color::from_rgba(255, 224, 110, 255)
+            } else {
+                base_col
+            };
+            list.push(Particle {
+                x: cx + (next_f() - 0.5) * 14.0,
+                y: cy + (next_f() - 0.5) * 14.0,
+                vx: angle.cos() * speed,
+                vy: angle.sin() * speed - 38.0,
+                size: 3.5 + next_f() * 5.0,
+                life,
+                max_life: life,
+                color: col,
+            });
+        }
+    }
+
+    pub fn update_and_draw(list: &mut Vec<Particle>, dt: f32) {
+        list.retain_mut(|p| {
+            p.life -= dt;
+            if p.life <= 0.0 {
+                return false;
+            }
+            p.x += p.vx * dt;
+            p.y += p.vy * dt;
+            p.vy += 240.0 * dt;
+            p.vx *= 0.97;
+            let alpha = (p.life / p.max_life).clamp(0.0, 1.0);
+            let sz = p.size * (0.4 + 0.6 * alpha);
+            let c = Color::new(p.color.r, p.color.g, p.color.b, alpha);
+            draw_poly(p.x, p.y, 4, sz, (p.life * 6.0).to_degrees(), c);
+            true
+        });
+    }
+}
+
+/// Curved-arc glowing coins and score orbs flying into the HUD counters.
+#[derive(Clone, Debug)]
+pub struct FlyingToken {
+    pub start_x: f32,
+    pub start_y: f32,
+    pub target_x: f32,
+    pub target_y: f32,
+    pub arc_height: f32,
+    pub progress: f32,
+    pub duration: f32,
+    pub color: Color,
+    pub is_coin: bool,
+}
+
+impl FlyingToken {
+    pub fn spawn_score_orbs(
+        list: &mut Vec<FlyingToken>,
+        sx: f32,
+        sy: f32,
+        tx: f32,
+        ty: f32,
+        count: usize,
+        color: Color,
+    ) {
+        let n = count.clamp(1, 14);
+        for i in 0..n {
+            let spread = (i as f32 - (n as f32 - 1.0) * 0.5) * 18.0;
+            list.push(FlyingToken {
+                start_x: sx + spread * 0.5,
+                start_y: sy,
+                target_x: tx,
+                target_y: ty,
+                arc_height: 55.0 + spread.abs() * 0.8 + (i % 3) as f32 * 22.0,
+                progress: -(i as f32 * 0.045),
+                duration: 0.52 + (i % 3) as f32 * 0.06,
+                color,
+                is_coin: false,
+            });
+        }
+    }
+
+    pub fn spawn_coins(
+        list: &mut Vec<FlyingToken>,
+        sx: f32,
+        sy: f32,
+        tx: f32,
+        ty: f32,
+        count: usize,
+    ) {
+        let n = count.clamp(1, 10);
+        for i in 0..n {
+            let spread = (i as f32 - (n as f32 - 1.0) * 0.5) * 24.0;
+            list.push(FlyingToken {
+                start_x: sx + spread * 0.4,
+                start_y: sy,
+                target_x: tx,
+                target_y: ty,
+                arc_height: 75.0 + (i % 2) as f32 * 30.0,
+                progress: -(i as f32 * 0.065),
+                duration: 0.62 + (i % 2) as f32 * 0.08,
+                color: Color::from_rgba(255, 212, 48, 255),
+                is_coin: true,
+            });
+        }
+    }
+
+    pub fn update_and_draw(list: &mut Vec<FlyingToken>, dt: f32) {
+        list.retain_mut(|tk| {
+            tk.progress += dt / tk.duration;
+            if tk.progress < 0.0 {
+                return true;
+            }
+            if tk.progress >= 1.0 {
+                return false;
+            }
+            let t = tk.progress;
+            let eased = t * t * (3.0 - 2.0 * t);
+            let x = tk.start_x + (tk.target_x - tk.start_x) * eased;
+            let y = tk.start_y + (tk.target_y - tk.start_y) * eased
+                - (t * std::f32::consts::PI).sin() * tk.arc_height;
+
+            if tk.is_coin {
+                draw_circle(x + 1.5, y + 2.0, 9.5, Color::from_rgba(12, 8, 2, 130));
+                draw_circle(x, y, 9.5, Color::from_rgba(252, 206, 42, 255));
+                draw_circle_lines(x, y, 9.5, 2.0, Color::from_rgba(164, 102, 14, 255));
+                draw_text("P", x - 4.0, y + 4.5, 13.0, Color::from_rgba(120, 68, 8, 255));
+            } else {
+                draw_circle(x, y, 10.5, Color::new(tk.color.r, tk.color.g, tk.color.b, 0.28));
+                draw_circle(x, y, 5.5, tk.color);
+                draw_circle(x, y, 2.5, WHITE);
+            }
+            true
+        });
+    }
+}
+
+/// Expanding golden resonance ring synchronized with the temple gong or big combos.
+#[derive(Clone, Debug)]
+pub struct Shockwave {
+    pub x: f32,
+    pub y: f32,
+    pub radius: f32,
+    pub max_radius: f32,
+    pub life: f32,
+    pub max_life: f32,
+    pub color: Color,
+}
+
+impl Shockwave {
+    pub fn new(x: f32, y: f32, max_radius: f32, color: Color) -> Self {
+        Self {
+            x,
+            y,
+            radius: 16.0,
+            max_radius,
+            life: 0.85,
+            max_life: 0.85,
+            color,
+        }
+    }
+
+    pub fn update_and_draw(waves: &mut Vec<Shockwave>, dt: f32) {
+        waves.retain_mut(|w| {
+            w.life -= dt;
+            if w.life <= 0.0 {
+                return false;
+            }
+            let t = 1.0 - (w.life / w.max_life);
+            let eased = 1.0 - (1.0 - t).powi(3);
+            w.radius = 16.0 + eased * w.max_radius;
+            let alpha = (w.life / w.max_life).clamp(0.0, 1.0) * 0.75;
+            let c = Color::new(w.color.r, w.color.g, w.color.b, alpha);
+            draw_circle_lines(w.x, w.y, w.radius, 4.5 * (1.0 - t * 0.6), c);
+            true
+        });
+    }
+}
+
+/// Formats seconds as `MM:SS`, or `--:--` when no record exists yet (`0`).
+pub fn format_duration(secs: u32) -> String {
+    if secs == 0 {
+        return "--:--".to_string();
+    }
+    let m = secs / 60;
+    let s = secs % 60;
+    format!("{m:02}:{s:02}")
+}
+
+/// Rarity classification for Talismans, Rule Seals, and Special Tiles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardRarity {
+    Commun,
+    Rare,
+    Epique,
+    Legendaire,
+}
+
+impl CardRarity {
+    pub fn label(self) -> &'static str {
+        match self {
+            CardRarity::Commun => "Commun",
+            CardRarity::Rare => "Rare",
+            CardRarity::Epique => "Epique",
+            CardRarity::Legendaire => "Legendaire",
+        }
+    }
+
+    pub fn short_tag(self) -> &'static str {
+        match self {
+            CardRarity::Commun => "C",
+            CardRarity::Rare => "R",
+            CardRarity::Epique => "E",
+            CardRarity::Legendaire => "L",
+        }
+    }
+
+    pub fn color(self) -> Color {
+        match self {
+            CardRarity::Commun => Color::from_rgba(154, 174, 162, 255),
+            CardRarity::Rare => Color::from_rgba(72, 162, 242, 255),
+            CardRarity::Epique => Color::from_rgba(188, 92, 242, 255),
+            CardRarity::Legendaire => Color::from_rgba(255, 198, 52, 255),
+        }
+    }
+
+    pub fn base_price(self) -> i32 {
+        match self {
+            CardRarity::Commun => 4,
+            CardRarity::Rare => 6,
+            CardRarity::Epique => 8,
+            CardRarity::Legendaire => 11,
+        }
+    }
+}
+
+/// Functional category classification for Talismans.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TalismanCategory {
+    Famille,
+    Combo,
+    Joker,
+    Economie,
+    Vitesse,
+    Legendaire,
+}
+
+impl TalismanCategory {
+    pub fn label(self) -> &'static str {
+        match self {
+            TalismanCategory::Famille => "Famille",
+            TalismanCategory::Combo => "Combo",
+            TalismanCategory::Joker => "Joker",
+            TalismanCategory::Economie => "Economie",
+            TalismanCategory::Vitesse => "Vitesse",
+            TalismanCategory::Legendaire => "Legendaire",
+        }
+    }
+
+    pub fn color(self) -> Color {
+        match self {
+            TalismanCategory::Famille => Color::from_rgba(52, 178, 108, 255),
+            TalismanCategory::Combo => Color::from_rgba(72, 158, 232, 255),
+            TalismanCategory::Joker => Color::from_rgba(176, 86, 224, 255),
+            TalismanCategory::Economie => Color::from_rgba(232, 182, 46, 255),
+            TalismanCategory::Vitesse => Color::from_rgba(44, 196, 188, 255),
+            TalismanCategory::Legendaire => Color::from_rgba(248, 108, 88, 255),
+        }
+    }
+}
+
+/// Combination-based milestones that permanently unlock strong cards & seals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnlockCondition {
+    Combo6,
+    Move1500,
+    Move5000,
+    JokerPairs5,
+    Triplets3,
+    Coins25,
+    SpeedPairs5,
+    ReachAct3,
+    WinAscension,
+    ClassicMaster,
+}
+
+impl UnlockCondition {
+    pub fn all() -> [UnlockCondition; 10] {
+        [
+            UnlockCondition::Combo6,
+            UnlockCondition::Move1500,
+            UnlockCondition::Move5000,
+            UnlockCondition::JokerPairs5,
+            UnlockCondition::Triplets3,
+            UnlockCondition::Coins25,
+            UnlockCondition::SpeedPairs5,
+            UnlockCondition::ReachAct3,
+            UnlockCondition::WinAscension,
+            UnlockCondition::ClassicMaster,
+        ]
+    }
+
+    pub fn is_unlocked(self, meta: &MetaProgress) -> bool {
+        match self {
+            UnlockCondition::Combo6 => meta.best_combo >= 6,
+            UnlockCondition::Move1500 => meta.best_single_move >= 1500,
+            UnlockCondition::Move5000 => meta.best_single_move >= 5000,
+            UnlockCondition::JokerPairs5 => meta.total_joker_pairs >= 5,
+            UnlockCondition::Triplets3 => meta.total_triplets >= 3,
+            UnlockCondition::Coins25 => meta.best_coins >= 25,
+            UnlockCondition::SpeedPairs5 => meta.total_speed_pairs >= 5,
+            UnlockCondition::ReachAct3 => meta.best_act >= 3,
+            UnlockCondition::WinAscension => meta.ascension_wins >= 1,
+            UnlockCondition::ClassicMaster => {
+                meta.classic_wins >= 5 || meta.classic_purist_stars >= 3
+            }
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            UnlockCondition::Combo6 => "Serie d'Acier",
+            UnlockCondition::Move1500 => "Frappe Imperiale",
+            UnlockCondition::Move5000 => "Coup Celeste",
+            UnlockCondition::JokerPairs5 => "Pacte du Bouffon",
+            UnlockCondition::Triplets3 => "Harmonie Triple",
+            UnlockCondition::Coins25 => "Tresorier Zen",
+            UnlockCondition::SpeedPairs5 => "Eclair d'Ivoire",
+            UnlockCondition::ReachAct3 => "Pelerin des Cimes",
+            UnlockCondition::WinAscension => "Maitre Ascension",
+            UnlockCondition::ClassicMaster => "Sage du Classique",
+        }
+    }
+
+    pub fn requirement_text(self) -> &'static str {
+        match self {
+            UnlockCondition::Combo6 => "Atteindre un Combo x6",
+            UnlockCondition::Move1500 => "Marquer 1 500 pts en 1 coup",
+            UnlockCondition::Move5000 => "Marquer 5 000 pts en 1 coup",
+            UnlockCondition::JokerPairs5 => "Jouer 5 paires avec Joker",
+            UnlockCondition::Triplets3 => "Realiser 3 Trios (Sceau Trio)",
+            UnlockCondition::Coins25 => "Detenir 25 Pieces en meme temps",
+            UnlockCondition::SpeedPairs5 => "Valider 5 paires rapides",
+            UnlockCondition::ReachAct3 => "Atteindre l'Acte 3 en Ascension",
+            UnlockCondition::WinAscension => "Vaincre le Boss Final (Acte 4)",
+            UnlockCondition::ClassicMaster => "5 victoires Classique ou 3 Etoiles Puriste",
+        }
+    }
+
+    pub fn reward_text(self) -> &'static str {
+        match self {
+            UnlockCondition::Combo6 => "Phenix du Combo",
+            UnlockCondition::Move1500 => "Trone du Dragon",
+            UnlockCondition::Move5000 => "Etoile Celeste",
+            UnlockCondition::JokerPairs5 => "Masque du Bouffon",
+            UnlockCondition::Triplets3 => "Cloche des Triples + Echo Joker",
+            UnlockCondition::Coins25 => "Lingot Imperial",
+            UnlockCondition::SpeedPairs5 => "Eclair de Jade",
+            UnlockCondition::ReachAct3 => "Miroir d'Or + Alchimie",
+            UnlockCondition::WinAscension => "Couronne du Chaos",
+            UnlockCondition::ClassicMaster => "Bambou Millenaire + Souverain",
+        }
+    }
+
+    pub fn progress_text(self, meta: &MetaProgress) -> String {
+        if self.is_unlocked(meta) {
+            return "DEBLOQUE".to_string();
+        }
+        match self {
+            UnlockCondition::Combo6 => format!("x{} / x6", meta.best_combo.max(0)),
+            UnlockCondition::Move1500 => format!("{} / 1500", meta.best_single_move),
+            UnlockCondition::Move5000 => format!("{} / 5000", meta.best_single_move),
+            UnlockCondition::JokerPairs5 => format!("{} / 5", meta.total_joker_pairs),
+            UnlockCondition::Triplets3 => format!("{} / 3", meta.total_triplets),
+            UnlockCondition::Coins25 => format!("{} / 25 P", meta.best_coins),
+            UnlockCondition::SpeedPairs5 => format!("{} / 5", meta.total_speed_pairs),
+            UnlockCondition::ReachAct3 => format!("Acte {} / 3", meta.best_act),
+            UnlockCondition::WinAscension => format!("{} / 1 vict.", meta.ascension_wins),
+            UnlockCondition::ClassicMaster => {
+                format!("{} / 5 v. ({}/3 *)", meta.classic_wins, meta.classic_purist_stars)
+            }
+        }
+    }
+}
+
+/// Special tiles & Joker variants displayed in the Codex.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpecialTileCodex {
+    TuileOr,
+    TuileJade,
+    JokerUniversel,
+    JokerOr,
+    JokerJade,
+    BlocBeton,
+}
+
+impl SpecialTileCodex {
+    pub fn all() -> [SpecialTileCodex; 6] {
+        [
+            SpecialTileCodex::TuileOr,
+            SpecialTileCodex::TuileJade,
+            SpecialTileCodex::JokerUniversel,
+            SpecialTileCodex::JokerOr,
+            SpecialTileCodex::JokerJade,
+            SpecialTileCodex::BlocBeton,
+        ]
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            SpecialTileCodex::TuileOr => "Tuile d'Or",
+            SpecialTileCodex::TuileJade => "Tuile de Jade",
+            SpecialTileCodex::JokerUniversel => "Joker Universel",
+            SpecialTileCodex::JokerOr => "Joker d'Or",
+            SpecialTileCodex::JokerJade => "Joker de Jade",
+            SpecialTileCodex::BlocBeton => "Bloc de Beton",
+        }
+    }
+
+    pub fn short_tag(self) -> &'static str {
+        match self {
+            SpecialTileCodex::TuileOr => "OR",
+            SpecialTileCodex::TuileJade => "JADE",
+            SpecialTileCodex::JokerUniversel => "JOKER",
+            SpecialTileCodex::JokerOr => "J-OR",
+            SpecialTileCodex::JokerJade => "J-JADE",
+            SpecialTileCodex::BlocBeton => "PIERRE",
+        }
+    }
+
+    pub fn rarity(self) -> CardRarity {
+        match self {
+            SpecialTileCodex::TuileOr => CardRarity::Rare,
+            SpecialTileCodex::TuileJade => CardRarity::Rare,
+            SpecialTileCodex::JokerUniversel => CardRarity::Epique,
+            SpecialTileCodex::JokerOr => CardRarity::Legendaire,
+            SpecialTileCodex::JokerJade => CardRarity::Legendaire,
+            SpecialTileCodex::BlocBeton => CardRarity::Commun,
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            SpecialTileCodex::TuileOr => "Paire OR: double la Base (x2) et rapporte +2 Pieces par tuile OR.",
+            SpecialTileCodex::TuileJade => "Tant qu'une tuile Jade reste sur le plateau, chaque paire gagne +1 Mult.",
+            SpecialTileCodex::JokerUniversel => "S'associe avec N'IMPORTE quelle tuile libre et augmente toujours le Combo !",
+            SpecialTileCodex::JokerOr => "Synergie ultime: Joker universel + effet OR (achete via Boutique sur un sac dore).",
+            SpecialTileCodex::JokerJade => "Synergie rare: garde son bonus +1 Mult passif tout en restant un Joker libre.",
+            SpecialTileCodex::BlocBeton => "Obstacle permanent du Mode Classique. Ne peut jamais etre retire ni melange.",
+        }
+    }
+
+    pub fn detailed_tip(self) -> &'static str {
+        match self {
+            SpecialTileCodex::TuileOr => "Avec Miroir d'Or et Alchimie, une paire OR peut declencher un tour explosif.",
+            SpecialTileCodex::TuileJade => "Retirez vos tuiles Jade en DERNIER pour profiter de leur bonus passif toute la manche.",
+            SpecialTileCodex::JokerUniversel => "Attention au Boss Oeil de Verite (Juge) qui neutralise tous les Jokers !",
+            SpecialTileCodex::JokerOr => "Associez-le a Couronne du Chaos et Echo Joker pour des combos massifs.",
+            SpecialTileCodex::JokerJade => "Aide a stabiliser les debuts de manche difficiles dans les Actes avances.",
+            SpecialTileCodex::BlocBeton => "Tous les plateaux du Parcours sont garantis solvables sans melange malgre les blocs.",
+        }
+    }
+
+    pub fn accent(self) -> Color {
+        match self {
+            SpecialTileCodex::TuileOr => Color::from_rgba(228, 178, 36, 255),
+            SpecialTileCodex::TuileJade => Color::from_rgba(40, 178, 102, 255),
+            SpecialTileCodex::JokerUniversel => Color::from_rgba(168, 78, 224, 255),
+            SpecialTileCodex::JokerOr => Color::from_rgba(255, 206, 56, 255),
+            SpecialTileCodex::JokerJade => Color::from_rgba(52, 212, 168, 255),
+            SpecialTileCodex::BlocBeton => Color::from_rgba(126, 134, 130, 255),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CollectionTab {
+    Talismans,
+    Seals,
+    SpecialTiles,
+    Bosses,
+    Unlocks,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TalismanKind {
+    // Original 8 (IDs 0..=7 preserved for save compatibility)
+    JadePur,
+    FlammeRouge,
+    BoussoleOr,
+    CouronneSolaire,
+    SceauCombo,
+    OeilSage,
+    DragonEmpereur,
+    SablierZen,
+    // 12 New Talismans (IDs 8..=19)
+    BourseJade,
+    LotusPair,
+    BambouMillenaire,
+    MiroirOr,
+    ClocheTriples,
+    EclairJade,
+    MasqueBouffon,
+    LingotImperial,
+    PhenixCombo,
+    TroneDragon,
+    CouronneChaos,
+    EtoileCeleste,
+}
+
+impl TalismanKind {
+    pub fn all() -> [TalismanKind; 20] {
+        [
+            TalismanKind::JadePur,
+            TalismanKind::FlammeRouge,
+            TalismanKind::BoussoleOr,
+            TalismanKind::CouronneSolaire,
+            TalismanKind::SceauCombo,
+            TalismanKind::OeilSage,
+            TalismanKind::DragonEmpereur,
+            TalismanKind::SablierZen,
+            TalismanKind::BourseJade,
+            TalismanKind::LotusPair,
+            TalismanKind::BambouMillenaire,
+            TalismanKind::MiroirOr,
+            TalismanKind::ClocheTriples,
+            TalismanKind::EclairJade,
+            TalismanKind::MasqueBouffon,
+            TalismanKind::LingotImperial,
+            TalismanKind::PhenixCombo,
+            TalismanKind::TroneDragon,
+            TalismanKind::CouronneChaos,
+            TalismanKind::EtoileCeleste,
+        ]
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            TalismanKind::JadePur => 0,
+            TalismanKind::FlammeRouge => 1,
+            TalismanKind::BoussoleOr => 2,
+            TalismanKind::CouronneSolaire => 3,
+            TalismanKind::SceauCombo => 4,
+            TalismanKind::OeilSage => 5,
+            TalismanKind::DragonEmpereur => 6,
+            TalismanKind::SablierZen => 7,
+            TalismanKind::BourseJade => 8,
+            TalismanKind::LotusPair => 9,
+            TalismanKind::BambouMillenaire => 10,
+            TalismanKind::MiroirOr => 11,
+            TalismanKind::ClocheTriples => 12,
+            TalismanKind::EclairJade => 13,
+            TalismanKind::MasqueBouffon => 14,
+            TalismanKind::LingotImperial => 15,
+            TalismanKind::PhenixCombo => 16,
+            TalismanKind::TroneDragon => 17,
+            TalismanKind::CouronneChaos => 18,
+            TalismanKind::EtoileCeleste => 19,
+        }
+    }
+
+    pub fn sell_value(self, level: u8) -> i32 {
+        ((self.rarity().base_price() + (level.saturating_sub(1) as i32) * 3) / 2).max(2)
+    }
+
+    pub fn effect_badge(self, level: u8) -> String {
+        let lv = level.clamp(1, 3) as usize;
+        match self {
+            TalismanKind::JadePur => format!("+{}B", [0, 25, 45, 75][lv]),
+            TalismanKind::FlammeRouge => format!("+{}M", lv),
+            TalismanKind::BoussoleOr => format!("+{}M", [0, 2, 4, 7][lv]),
+            TalismanKind::CouronneSolaire => format!("+{}M", [0, 2, 4, 6][lv]),
+            TalismanKind::SceauCombo => format!("x{}st", lv + 1),
+            TalismanKind::OeilSage => format!("+{}B", [0, 20, 40, 70][lv]),
+            TalismanKind::DragonEmpereur => format!("x{}M", lv + 1),
+            TalismanKind::SablierZen => ["", "x1.5", "x2M", "x2.5"][lv].to_string(),
+            TalismanKind::BourseJade => format!("+{}P", lv),
+            TalismanKind::LotusPair => format!("+{}B", [0, 30, 55, 90][lv]),
+            TalismanKind::BambouMillenaire => format!("+{}M", [0, 2, 3, 5][lv]),
+            TalismanKind::MiroirOr => format!("x{}OR", lv + 2),
+            TalismanKind::ClocheTriples => format!("+{}M", [0, 3, 5, 8][lv]),
+            TalismanKind::EclairJade => format!("+{}M", [0, 2, 4, 6][lv]),
+            TalismanKind::MasqueBouffon => format!("+{}M/J", [0, 3, 5, 8][lv]),
+            TalismanKind::LingotImperial => format!("+{}B/P", [0, 2, 4, 6][lv]),
+            TalismanKind::PhenixCombo => ["", "x2M", "x2.5", "x3.5"][lv].to_string(),
+            TalismanKind::TroneDragon => ["", "x2.5", "x3.5", "x5M"][lv].to_string(),
+            TalismanKind::CouronneChaos => ["", "x2M", "x2.5", "x3M"][lv].to_string(),
+            TalismanKind::EtoileCeleste => format!("x{}M*", lv + 1),
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            TalismanKind::JadePur => "Jade Pur",
+            TalismanKind::FlammeRouge => "Flamme Rouge",
+            TalismanKind::BoussoleOr => "Boussole d'Or",
+            TalismanKind::CouronneSolaire => "Couronne Solaire",
+            TalismanKind::SceauCombo => "Sceau du Combo",
+            TalismanKind::OeilSage => "Oeil du Sage",
+            TalismanKind::DragonEmpereur => "Dragon Empereur",
+            TalismanKind::SablierZen => "Sablier Zen",
+            TalismanKind::BourseJade => "Bourse de Jade",
+            TalismanKind::LotusPair => "Lotus des Pairs",
+            TalismanKind::BambouMillenaire => "Bambou Millenaire",
+            TalismanKind::MiroirOr => "Miroir d'Or",
+            TalismanKind::ClocheTriples => "Cloche des Triples",
+            TalismanKind::EclairJade => "Eclair de Jade",
+            TalismanKind::MasqueBouffon => "Masque du Bouffon",
+            TalismanKind::LingotImperial => "Lingot Imperial",
+            TalismanKind::PhenixCombo => "Phenix du Combo",
+            TalismanKind::TroneDragon => "Trone du Dragon",
+            TalismanKind::CouronneChaos => "Couronne du Chaos",
+            TalismanKind::EtoileCeleste => "Etoile Celeste",
+        }
+    }
+
+    pub fn rarity(self) -> CardRarity {
+        match self {
+            TalismanKind::JadePur
+            | TalismanKind::FlammeRouge
+            | TalismanKind::OeilSage
+            | TalismanKind::BourseJade
+            | TalismanKind::LotusPair => CardRarity::Commun,
+            TalismanKind::BoussoleOr
+            | TalismanKind::CouronneSolaire
+            | TalismanKind::SceauCombo
+            | TalismanKind::BambouMillenaire
+            | TalismanKind::MiroirOr
+            | TalismanKind::ClocheTriples
+            | TalismanKind::EclairJade => CardRarity::Rare,
+            TalismanKind::SablierZen
+            | TalismanKind::MasqueBouffon
+            | TalismanKind::LingotImperial
+            | TalismanKind::PhenixCombo => CardRarity::Epique,
+            TalismanKind::DragonEmpereur
+            | TalismanKind::TroneDragon
+            | TalismanKind::CouronneChaos
+            | TalismanKind::EtoileCeleste => CardRarity::Legendaire,
+        }
+    }
+
+    pub fn category(self) -> TalismanCategory {
+        match self {
+            TalismanKind::JadePur
+            | TalismanKind::FlammeRouge
+            | TalismanKind::BoussoleOr
+            | TalismanKind::CouronneSolaire
+            | TalismanKind::LotusPair
+            | TalismanKind::BambouMillenaire => TalismanCategory::Famille,
+            TalismanKind::SceauCombo
+            | TalismanKind::OeilSage
+            | TalismanKind::ClocheTriples
+            | TalismanKind::PhenixCombo => TalismanCategory::Combo,
+            TalismanKind::MasqueBouffon | TalismanKind::CouronneChaos => TalismanCategory::Joker,
+            TalismanKind::BourseJade
+            | TalismanKind::MiroirOr
+            | TalismanKind::LingotImperial => TalismanCategory::Economie,
+            TalismanKind::SablierZen | TalismanKind::EclairJade => TalismanCategory::Vitesse,
+            TalismanKind::DragonEmpereur
+            | TalismanKind::TroneDragon
+            | TalismanKind::EtoileCeleste => TalismanCategory::Legendaire,
+        }
+    }
+
+    pub fn unlock_condition(self) -> Option<UnlockCondition> {
+        match self {
+            TalismanKind::BambouMillenaire => Some(UnlockCondition::ClassicMaster),
+            TalismanKind::MiroirOr => Some(UnlockCondition::ReachAct3),
+            TalismanKind::ClocheTriples => Some(UnlockCondition::Triplets3),
+            TalismanKind::EclairJade => Some(UnlockCondition::SpeedPairs5),
+            TalismanKind::MasqueBouffon => Some(UnlockCondition::JokerPairs5),
+            TalismanKind::LingotImperial => Some(UnlockCondition::Coins25),
+            TalismanKind::PhenixCombo => Some(UnlockCondition::Combo6),
+            TalismanKind::TroneDragon => Some(UnlockCondition::Move1500),
+            TalismanKind::CouronneChaos => Some(UnlockCondition::WinAscension),
+            TalismanKind::EtoileCeleste => Some(UnlockCondition::Move5000),
+            _ => None,
+        }
+    }
+
+    pub fn is_unlocked(self, meta: &MetaProgress) -> bool {
+        self.unlock_condition()
+            .is_none_or(|c| c.is_unlocked(meta))
+    }
+
+    pub fn description_for_level(self, level: u8) -> String {
+        let lv = level.clamp(1, 3);
+        match (self, lv) {
+            (TalismanKind::JadePur, 1) => "+25 Base sur Bambous & Cercles",
+            (TalismanKind::JadePur, 2) => "+45 Base sur Bambous & Cercles",
+            (TalismanKind::JadePur, _) => "+75 Base sur Bambous & Cercles",
+
+            (TalismanKind::FlammeRouge, 1) => "+30 Base & +1 Mult sur Caracteres",
+            (TalismanKind::FlammeRouge, 2) => "+50 Base & +2 Mult sur Caracteres",
+            (TalismanKind::FlammeRouge, _) => "+80 Base & +3 Mult sur Caracteres",
+
+            (TalismanKind::BoussoleOr, 1) => "+2 Mult sur Vents & Dragons",
+            (TalismanKind::BoussoleOr, 2) => "+4 Mult sur Vents & Dragons",
+            (TalismanKind::BoussoleOr, _) => "+7 Mult sur Vents & Dragons",
+
+            (TalismanKind::CouronneSolaire, 1) => "+60 Base & +2 Mult sur Saisons",
+            (TalismanKind::CouronneSolaire, 2) => "+100 Base & +4 Mult sur Saisons",
+            (TalismanKind::CouronneSolaire, _) => "+150 Base & +6 Mult sur Saisons",
+
+            (TalismanKind::SceauCombo, 1) => "Combo demarre a x2",
+            (TalismanKind::SceauCombo, 2) => "Combo demarre a x3",
+            (TalismanKind::SceauCombo, _) => "Combo demarre a x4",
+
+            (TalismanKind::OeilSage, 1) => "+20 Base sur chaque paire",
+            (TalismanKind::OeilSage, 2) => "+40 Base sur chaque paire",
+            (TalismanKind::OeilSage, _) => "+70 Base sur chaque paire",
+
+            (TalismanKind::DragonEmpereur, 1) => "x2 Mult sur Dragons & Saisons",
+            (TalismanKind::DragonEmpereur, 2) => "x3 Mult sur Dragons & Saisons",
+            (TalismanKind::DragonEmpereur, _) => "x4 Mult sur Dragons & Saisons",
+
+            (TalismanKind::SablierZen, 1) => "x1.5 Mult si paire en < 3.5s",
+            (TalismanKind::SablierZen, 2) => "x2.0 Mult si paire en < 3.5s",
+            (TalismanKind::SablierZen, _) => "x2.5 Mult si paire en < 3.5s",
+
+            (TalismanKind::BourseJade, 1) => "+1 Piece si Bambou/Cercle ou Combo >= x4",
+            (TalismanKind::BourseJade, 2) => "+2 Pieces si Bambou/Cercle ou Combo >= x4",
+            (TalismanKind::BourseJade, _) => "+3 Pieces si Bambou/Cercle ou Combo >= x4",
+
+            (TalismanKind::LotusPair, 1) => "+30 Base & +1 Mult sur chiffres pairs",
+            (TalismanKind::LotusPair, 2) => "+55 Base & +2 Mult sur chiffres pairs",
+            (TalismanKind::LotusPair, _) => "+90 Base & +3 Mult sur chiffres pairs",
+
+            (TalismanKind::BambouMillenaire, 1) => "+40 Base & +2 Mult sur Bambous",
+            (TalismanKind::BambouMillenaire, 2) => "+70 Base & +3 Mult sur Bambous",
+            (TalismanKind::BambouMillenaire, _) => "+110 Base & +5 Mult sur Bambous",
+
+            (TalismanKind::MiroirOr, 1) => "Paire OR: Base x3 & +1 Piece bonus",
+            (TalismanKind::MiroirOr, 2) => "Paire OR: Base x4 & +2 Pieces bonus",
+            (TalismanKind::MiroirOr, _) => "Paire OR: Base x5 & +3 Pieces bonus",
+
+            (TalismanKind::ClocheTriples, 1) => "Trio: +60 Base & +3 Mult bonus",
+            (TalismanKind::ClocheTriples, 2) => "Trio: +110 Base & +5 Mult bonus",
+            (TalismanKind::ClocheTriples, _) => "Trio: +180 Base & +8 Mult bonus",
+
+            (TalismanKind::EclairJade, 1) => "+35 Base & +2 Mult si paire < 3.0s",
+            (TalismanKind::EclairJade, 2) => "+65 Base & +4 Mult si paire < 3.0s",
+            (TalismanKind::EclairJade, _) => "+105 Base & +6 Mult si paire < 3.0s",
+
+            (TalismanKind::MasqueBouffon, 1) => "+3 Mult par Joker dans le Sac",
+            (TalismanKind::MasqueBouffon, 2) => "+5 Mult par Joker dans le Sac",
+            (TalismanKind::MasqueBouffon, _) => "+8 Mult par Joker dans le Sac",
+
+            (TalismanKind::LingotImperial, 1) => "+2 Base par Piece possedee",
+            (TalismanKind::LingotImperial, 2) => "+4 Base par Piece possedee",
+            (TalismanKind::LingotImperial, _) => "+6 Base par Piece possedee",
+
+            (TalismanKind::PhenixCombo, 1) => "x2.0 Mult si Combo >= x5",
+            (TalismanKind::PhenixCombo, 2) => "x2.5 Mult si Combo >= x5",
+            (TalismanKind::PhenixCombo, _) => "x3.5 Mult si Combo >= x5",
+
+            (TalismanKind::TroneDragon, 1) => "x2.5 Mult sur Dragon, Saison ou Trio",
+            (TalismanKind::TroneDragon, 2) => "x3.5 Mult sur Dragon, Saison ou Trio",
+            (TalismanKind::TroneDragon, _) => "x5.0 Mult sur Dragon, Saison ou Trio",
+
+            (TalismanKind::CouronneChaos, 1) => "Joker: +1 Combo extra & x2.0 Mult",
+            (TalismanKind::CouronneChaos, 2) => "Joker: +2 Combo extra & x2.5 Mult",
+            (TalismanKind::CouronneChaos, _) => "Joker: +3 Combo extra & x3.0 Mult",
+
+            (TalismanKind::EtoileCeleste, 1) => "x2 Mult sur TOUT (si >= 3 Talismans)",
+            (TalismanKind::EtoileCeleste, 2) => "x3 Mult sur TOUT (si >= 3 Talismans)",
+            (TalismanKind::EtoileCeleste, _) => "x4 Mult sur TOUT (si >= 3 Talismans)",
+        }
+        .to_string()
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            TalismanKind::JadePur => "+25 Base sur Bambous & Cercles",
+            TalismanKind::FlammeRouge => "+30 Base & +1 Mult sur Caracteres",
+            TalismanKind::BoussoleOr => "+2 Mult sur Vents & Dragons",
+            TalismanKind::CouronneSolaire => "+60 Base & +2 Mult sur Saisons",
+            TalismanKind::SceauCombo => "Combo demarre a x2",
+            TalismanKind::OeilSage => "+20 Base sur chaque paire",
+            TalismanKind::DragonEmpereur => "x2 Mult sur Dragons & Saisons",
+            TalismanKind::SablierZen => "x1.5 Mult si paire en < 3.5s",
+            TalismanKind::BourseJade => "+1 Piece si Bambou/Cercle ou Combo >= x4",
+            TalismanKind::LotusPair => "+30 Base & +1 Mult sur chiffres pairs",
+            TalismanKind::BambouMillenaire => "+40 Base & +2 Mult sur Bambous",
+            TalismanKind::MiroirOr => "Paire OR: Base x3 & +1 Piece",
+            TalismanKind::ClocheTriples => "Trio: +60 Base & +3 Mult bonus",
+            TalismanKind::EclairJade => "+35 Base & +2 Mult si paire < 3.0s",
+            TalismanKind::MasqueBouffon => "+3 Mult par Joker dans le Sac",
+            TalismanKind::LingotImperial => "+2 Base par Piece possedee",
+            TalismanKind::PhenixCombo => "x2.0 Mult si Combo >= x5",
+            TalismanKind::TroneDragon => "x2.5 Mult sur Dragon/Saison/Trio",
+            TalismanKind::CouronneChaos => "Joker: +1 Combo extra & x2.0 Mult",
+            TalismanKind::EtoileCeleste => "x2 Mult sur TOUT (si >= 3 Talismans)",
+        }
+    }
+
+    pub fn scaling_summary(self) -> &'static str {
+        match self {
+            TalismanKind::JadePur => "Niv.1: +25  |  Niv.2: +45  |  Niv.3: +75",
+            TalismanKind::FlammeRouge => "Niv.1: +30/+1  |  Niv.2: +50/+2  |  Niv.3: +80/+3",
+            TalismanKind::BoussoleOr => "Niv.1: +2M  |  Niv.2: +4M  |  Niv.3: +7M",
+            TalismanKind::CouronneSolaire => "Niv.1: +60/+2  |  Niv.2: +100/+4  |  Niv.3: +150/+6",
+            TalismanKind::SceauCombo => "Niv.1: x2  |  Niv.2: x3  |  Niv.3: x4",
+            TalismanKind::OeilSage => "Niv.1: +20  |  Niv.2: +40  |  Niv.3: +70",
+            TalismanKind::DragonEmpereur => "Niv.1: x2M  |  Niv.2: x3M  |  Niv.3: x4M",
+            TalismanKind::SablierZen => "Niv.1: x1.5  |  Niv.2: x2.0  |  Niv.3: x2.5",
+            TalismanKind::BourseJade => "Niv.1: +1P  |  Niv.2: +2P  |  Niv.3: +3P",
+            TalismanKind::LotusPair => "Niv.1: +30/+1  |  Niv.2: +55/+2  |  Niv.3: +90/+3",
+            TalismanKind::BambouMillenaire => "Niv.1: +40/+2  |  Niv.2: +70/+3  |  Niv.3: +110/+5",
+            TalismanKind::MiroirOr => "Niv.1: x3/+1P  |  Niv.2: x4/+2P  |  Niv.3: x5/+3P",
+            TalismanKind::ClocheTriples => "Niv.1: +60/+3  |  Niv.2: +110/+5  |  Niv.3: +180/+8",
+            TalismanKind::EclairJade => "Niv.1: +35/+2  |  Niv.2: +65/+4  |  Niv.3: +105/+6",
+            TalismanKind::MasqueBouffon => "Niv.1: +3M/J  |  Niv.2: +5M/J  |  Niv.3: +8M/J",
+            TalismanKind::LingotImperial => "Niv.1: +2B/P  |  Niv.2: +4B/P  |  Niv.3: +6B/P",
+            TalismanKind::PhenixCombo => "Niv.1: x2.0  |  Niv.2: x2.5  |  Niv.3: x3.5",
+            TalismanKind::TroneDragon => "Niv.1: x2.5  |  Niv.2: x3.5  |  Niv.3: x5.0",
+            TalismanKind::CouronneChaos => "Niv.1: +1/x2  |  Niv.2: +2/x2.5  |  Niv.3: +3/x3",
+            TalismanKind::EtoileCeleste => "Niv.1: x2M  |  Niv.2: x3M  |  Niv.3: x4M",
+        }
+    }
+
+    pub fn detailed_tip(self) -> &'static str {
+        match self {
+            TalismanKind::JadePur => "Ideal avec un Sac oriente Bambous ou Cercles et les tuiles d'Or.",
+            TalismanKind::FlammeRouge => "Transforme les Caracteres rouges en machine a points rapide.",
+            TalismanKind::BoussoleOr => "Synergise enormement avec le Sceau d'Harmonie (Vents + Dragons).",
+            TalismanKind::CouronneSolaire => "Les Saisons valent deja 50 pts chacune : un enorme pic de score !",
+            TalismanKind::SceauCombo => "Meme en changeant de famille, votre multiplicateur demarre tres haut.",
+            TalismanKind::OeilSage => "Bonus fiable sur toutes les paires, excellent en debut de run.",
+            TalismanKind::DragonEmpereur => "Multiplicateur x2 a x4 crucial pour franchir l'Acte 4 et l'Infini.",
+            TalismanKind::SablierZen => "Jouez vite entre deux paires pour multiplier tout votre score.",
+            TalismanKind::BourseJade => "Finance rapidement la Boutique des les premiers Actes.",
+            TalismanKind::LotusPair => "S'applique aux tuiles 2, 4, 6 et 8 (Bambous, Cercles, Caracteres).",
+            TalismanKind::BambouMillenaire => "Parfait avec le starter Foret de Jade pour empiler les Bambous !",
+            TalismanKind::MiroirOr => "Ameliorez vos tuiles en OR pour transformer chaque paire en jackpot.",
+            TalismanKind::ClocheTriples => "Explosif avec le Sceau du Trio et le starter Trio d'Or.",
+            TalismanKind::EclairJade => "Active le chrono de vitesse et recompense un rythme dynamique.",
+            TalismanKind::MasqueBouffon => "Plus vous ajoutez de Jokers dans le Sac, plus chaque paire explose !",
+            TalismanKind::LingotImperial => "Conservez vos Pieces au lieu de tout depenser pour booster chaque coup.",
+            TalismanKind::PhenixCombo => "Couplage devastateur avec Sceau du Combo et Harmonie.",
+            TalismanKind::TroneDragon => "Le pilier des records de score dans les Actes 4 et Infini.",
+            TalismanKind::CouronneChaos => "Fait de chaque Joker une bombe de multiplicateur et de combo.",
+            TalismanKind::EtoileCeleste => "Recompense ultime : multiplie TOUS vos coups des 3 Talismans actifs.",
+        }
+    }
+
+    pub fn accent(self) -> Color {
+        match self {
+            TalismanKind::JadePur => Color::from_rgba(36, 168, 92, 255),
+            TalismanKind::FlammeRouge => Color::from_rgba(212, 52, 52, 255),
+            TalismanKind::BoussoleOr => Color::from_rgba(214, 158, 32, 255),
+            TalismanKind::CouronneSolaire => Color::from_rgba(235, 178, 28, 255),
+            TalismanKind::SceauCombo => Color::from_rgba(64, 148, 224, 255),
+            TalismanKind::OeilSage => Color::from_rgba(164, 88, 210, 255),
+            TalismanKind::DragonEmpereur => Color::from_rgba(218, 48, 128, 255),
+            TalismanKind::SablierZen => Color::from_rgba(44, 192, 186, 255),
+            TalismanKind::BourseJade => Color::from_rgba(112, 196, 86, 255),
+            TalismanKind::LotusPair => Color::from_rgba(228, 122, 164, 255),
+            TalismanKind::BambouMillenaire => Color::from_rgba(28, 142, 72, 255),
+            TalismanKind::MiroirOr => Color::from_rgba(238, 192, 52, 255),
+            TalismanKind::ClocheTriples => Color::from_rgba(224, 92, 68, 255),
+            TalismanKind::EclairJade => Color::from_rgba(36, 214, 176, 255),
+            TalismanKind::MasqueBouffon => Color::from_rgba(176, 72, 226, 255),
+            TalismanKind::LingotImperial => Color::from_rgba(248, 168, 38, 255),
+            TalismanKind::PhenixCombo => Color::from_rgba(248, 92, 42, 255),
+            TalismanKind::TroneDragon => Color::from_rgba(238, 56, 98, 255),
+            TalismanKind::CouronneChaos => Color::from_rgba(196, 62, 238, 255),
+            TalismanKind::EtoileCeleste => Color::from_rgba(255, 212, 68, 255),
+        }
+    }
+}
+
+/// Rule-bending seals inspired by Cursed Words Stamps (max 2 active).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuleSealKind {
+    // Original 4 (IDs 0..=3 preserved)
+    Sommet,
+    Harmonie,
+    Miroir,
+    Trio,
+    // 4 New Seals (IDs 4..=7)
+    Cascade,
+    Souverain,
+    Alchimie,
+    EchoJoker,
+}
+
+impl RuleSealKind {
+    pub fn all() -> [RuleSealKind; 8] {
+        [
+            RuleSealKind::Sommet,
+            RuleSealKind::Harmonie,
+            RuleSealKind::Miroir,
+            RuleSealKind::Trio,
+            RuleSealKind::Cascade,
+            RuleSealKind::Souverain,
+            RuleSealKind::Alchimie,
+            RuleSealKind::EchoJoker,
+        ]
+    }
+
+    pub fn rarity(self) -> CardRarity {
+        match self {
+            RuleSealKind::Sommet | RuleSealKind::Harmonie => CardRarity::Rare,
+            RuleSealKind::Miroir | RuleSealKind::Trio => CardRarity::Epique,
+            RuleSealKind::Cascade | RuleSealKind::Souverain => CardRarity::Rare,
+            RuleSealKind::Alchimie | RuleSealKind::EchoJoker => CardRarity::Epique,
+        }
+    }
+
+    pub fn unlock_condition(self) -> Option<UnlockCondition> {
+        match self {
+            RuleSealKind::Souverain => Some(UnlockCondition::ClassicMaster),
+            RuleSealKind::Alchimie => Some(UnlockCondition::ReachAct3),
+            RuleSealKind::EchoJoker => Some(UnlockCondition::Triplets3),
+            _ => None,
+        }
+    }
+
+    pub fn is_unlocked(self, meta: &MetaProgress) -> bool {
+        self.unlock_condition()
+            .is_none_or(|c| c.is_unlocked(meta))
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            RuleSealKind::Sommet => 0,
+            RuleSealKind::Harmonie => 1,
+            RuleSealKind::Miroir => 2,
+            RuleSealKind::Trio => 3,
+            RuleSealKind::Cascade => 4,
+            RuleSealKind::Souverain => 5,
+            RuleSealKind::Alchimie => 6,
+            RuleSealKind::EchoJoker => 7,
+        }
+    }
+
+    pub fn sell_value(self) -> i32 {
+        (self.rarity().base_price() / 2).max(3)
+    }
+
+    pub fn effect_badge(self) -> &'static str {
+        match self {
+            RuleSealKind::Sommet => "+2Mz2",
+            RuleSealKind::Harmonie => "V+D",
+            RuleSealKind::Miroir => "MIR",
+            RuleSealKind::Trio => "x3T",
+            RuleSealKind::Cascade => "+M/cp",
+            RuleSealKind::Souverain => "1/9M",
+            RuleSealKind::Alchimie => "ORx1.5",
+            RuleSealKind::EchoJoker => "JKx1.5",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            RuleSealKind::Sommet => "Sceau du Sommet",
+            RuleSealKind::Harmonie => "Sceau d'Harmonie",
+            RuleSealKind::Miroir => "Sceau du Miroir",
+            RuleSealKind::Trio => "Sceau du Trio",
+            RuleSealKind::Cascade => "Sceau de Cascade",
+            RuleSealKind::Souverain => "Sceau Souverain",
+            RuleSealKind::Alchimie => "Sceau d'Alchimie",
+            RuleSealKind::EchoJoker => "Echo du Joker",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            RuleSealKind::Sommet => "+2 Mult si tuile en hauteur (z>=2)",
+            RuleSealKind::Harmonie => "Vents & Dragons meme famille combo",
+            RuleSealKind::Miroir => "Memes chiffres compatibles entre familles",
+            RuleSealKind::Trio => "Auto-triple libre pour x3 Mult !",
+            RuleSealKind::Cascade => "+1 Mult par paire sans melanger (max +10)",
+            RuleSealKind::Souverain => "+45 Base & +2 Mult sur paires 1 ou 9",
+            RuleSealKind::Alchimie => "Paires Or/Jade: +2P et x1.5 Mult",
+            RuleSealKind::EchoJoker => "Paire avec Joker: +40 Base & x1.5 Mult",
+        }
+    }
+
+    pub fn detailed_tip(self) -> &'static str {
+        match self {
+            RuleSealKind::Sommet => "Priorisez les couches superieures de la pyramide des le debut de la manche.",
+            RuleSealKind::Harmonie => "Enchainez librement Vents et Dragons sans jamais casser votre multiplicateur.",
+            RuleSealKind::Miroir => "Un 7 Bambou peut s'associer a un 7 Cercle ou 7 Caractere !",
+            RuleSealKind::Trio => "Si une 3e tuile identique est libre, elle disparait aussi et multiplie le Mult par 3.",
+            RuleSealKind::Cascade => "Jouez proprement sans utiliser Melanger pour grimper jusqu'a +10 Mult gratuit.",
+            RuleSealKind::Souverain => "Valorise les extremites nobles (1 Grue/Lotus et 9) de chaque famille.",
+            RuleSealKind::Alchimie => "Transforme tout Sac enrichi en Or ou en Jade en moteur economique et multiplicatif.",
+            RuleSealKind::EchoJoker => "Incroyable en synergie avec Masque du Bouffon et Couronne du Chaos.",
+        }
+    }
+
+    pub fn accent(self) -> Color {
+        match self {
+            RuleSealKind::Sommet => Color::from_rgba(196, 128, 36, 255),
+            RuleSealKind::Harmonie => Color::from_rgba(64, 152, 198, 255),
+            RuleSealKind::Miroir => Color::from_rgba(136, 98, 212, 255),
+            RuleSealKind::Trio => Color::from_rgba(218, 72, 92, 255),
+            RuleSealKind::Cascade => Color::from_rgba(44, 178, 168, 255),
+            RuleSealKind::Souverain => Color::from_rgba(232, 186, 56, 255),
+            RuleSealKind::Alchimie => Color::from_rgba(78, 208, 108, 255),
+            RuleSealKind::EchoJoker => Color::from_rgba(198, 86, 224, 255),
+        }
+    }
+}
+
+/// Act Boss encounter rules (Round 3 of every Act).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BossKind {
+    BrouillardJade,
+    VentContraire(Suit),
+    TaxeImperiale,
+    CoupureCombo,
+    /// Disables all Joker wildcard matching on this Boss!
+    OeilDeVerite,
+    /// Disables all passive Talismans on this Boss!
+    SceauDuSilence,
+}
+
+impl BossKind {
+    pub fn title(self) -> &'static str {
+        match self {
+            BossKind::BrouillardJade => "BOSS: Brouillard de Jade",
+            BossKind::VentContraire(_) => "BOSS: Vent Contraire",
+            BossKind::TaxeImperiale => "BOSS: Taxe Imperiale",
+            BossKind::CoupureCombo => "BOSS: Coupure de Combo",
+            BossKind::OeilDeVerite => "BOSS: Oeil de Verite",
+            BossKind::SceauDuSilence => "BOSS: Sceau du Silence",
+        }
+    }
+
+    pub fn persona_name(self) -> &'static str {
+        match self {
+            BossKind::BrouillardJade => "Kurogiri",
+            BossKind::VentContraire(_) => "Fujin",
+            BossKind::TaxeImperiale => "Shogun d'Or",
+            BossKind::CoupureCombo => "Kitsune",
+            BossKind::OeilDeVerite => "Juge de Verite",
+            BossKind::SceauDuSilence => "Moine du Silence",
+        }
+    }
+
+    pub fn persona_role(self) -> &'static str {
+        match self {
+            BossKind::BrouillardJade => "Maitre du Brouillard",
+            BossKind::VentContraire(_) => "Esprit des Vents",
+            BossKind::TaxeImperiale => "Collecteur Imperial",
+            BossKind::CoupureCombo => "Renard Coupe-Combo",
+            BossKind::OeilDeVerite => "Oeil Inflexible",
+            BossKind::SceauDuSilence => "Gardien Muet",
+        }
+    }
+
+    pub fn aura_color(self) -> Color {
+        match self {
+            BossKind::BrouillardJade => Color::from_rgba(64, 198, 138, 255),
+            BossKind::VentContraire(_) => Color::from_rgba(92, 188, 232, 255),
+            BossKind::TaxeImperiale => Color::from_rgba(236, 178, 52, 255),
+            BossKind::CoupureCombo => Color::from_rgba(218, 92, 212, 255),
+            BossKind::OeilDeVerite => Color::from_rgba(248, 214, 96, 255),
+            BossKind::SceauDuSilence => Color::from_rgba(164, 118, 214, 255),
+        }
+    }
+
+    pub fn taunt_intro(self) -> &'static str {
+        match self {
+            BossKind::BrouillardJade => "\"Mes brumes cachent tes fondations...\"",
+            BossKind::VentContraire(_) => "\"La tempete eteint une de tes familles.\"",
+            BossKind::TaxeImperiale => "\"Chaque melange enrichira mon coffre.\"",
+            BossKind::CoupureCombo => "\"Un seul faux pas et je coupe ta serie !\"",
+            BossKind::OeilDeVerite => "\"Tes Jokers ne peuvent pas me tromper.\"",
+            BossKind::SceauDuSilence => "\"Silence absolu : tes Talismans dorment.\"",
+        }
+    }
+
+    pub fn taunt_trigger(self) -> &'static str {
+        match self {
+            BossKind::BrouillardJade => "\"Perds-toi dans la brume de jade...\"",
+            BossKind::VentContraire(_) => "\"Souffle contraire ! Zero point de base.\"",
+            BossKind::TaxeImperiale => "\"3 Pieces pour l'Empereur, merci !\"",
+            BossKind::CoupureCombo => "\"Haha ! -40 pts sur ton changement !\"",
+            BossKind::OeilDeVerite => "\"Illusion brisee ! Joker neutralise.\"",
+            BossKind::SceauDuSilence => "\"Tes charmes restent muets ici.\"",
+        }
+    }
+
+    pub fn taunt_hurt(self) -> &'static str {
+        match self {
+            BossKind::BrouillardJade => "\"Ma brume se dechire...\"",
+            BossKind::VentContraire(_) => "\"Un vent si fort contre moi ?!\"",
+            BossKind::TaxeImperiale => "\"Mon tresor vacille...\"",
+            BossKind::CoupureCombo => "\"Aie ! Tu enchaines trop vite !\"",
+            BossKind::OeilDeVerite => "\"Impossible ! Une telle purete...\"",
+            BossKind::SceauDuSilence => "\"Ton pouvoir depasse le silence !\"",
+        }
+    }
+
+    pub fn description(self) -> String {
+        match self {
+            BossKind::BrouillardJade => "Tuiles du bas (z=0) cachees si bloquees".to_string(),
+            BossKind::VentContraire(s) => format!("{} rapportent 0 Base (combo OK)", s.label()),
+            BossKind::TaxeImperiale => "Melanger coute 3 Pieces".to_string(),
+            BossKind::CoupureCombo => "Changer de famille retire 40 pts".to_string(),
+            BossKind::OeilDeVerite => "Jokers neutralises (aucun effet Joker)".to_string(),
+            BossKind::SceauDuSilence => "Tous les Talismans sont desactives !".to_string(),
+        }
+    }
+}
+
+/// Persistent meta progression tracking unlocks, wins, records, Journey level, Daily streak, and collection.
+#[derive(Clone, Debug)]
+pub struct MetaProgress {
+    pub classic_wins: usize,
+    pub classic_preset_wins: [usize; 12],
+    pub classic_preset_best_secs: [u32; 12],
+    pub classic_journey_level: usize,
+    pub classic_journey_best_secs: u32,
+    pub classic_purist_stars: usize,
+    pub daily_last_day: u64,
+    pub daily_streak: usize,
+    pub daily_best_secs: u32,
+    pub ascension_wins: usize,
+    pub best_act: usize,
+    pub best_combo: i32,
+    pub best_single_move: i64,
+    pub total_joker_pairs: usize,
+    pub total_triplets: usize,
+    pub best_coins: i32,
+    pub total_speed_pairs: usize,
+    pub seen_talismans: Vec<TalismanKind>,
+    pub seen_seals: Vec<RuleSealKind>,
+    pub seen_boss_ids: Vec<u8>,
+}
+
+impl Default for MetaProgress {
+    fn default() -> Self {
+        Self {
+            classic_wins: 0,
+            classic_preset_wins: [0; 12],
+            classic_preset_best_secs: [0; 12],
+            classic_journey_level: 1,
+            classic_journey_best_secs: 0,
+            classic_purist_stars: 0,
+            daily_last_day: 0,
+            daily_streak: 0,
+            daily_best_secs: 0,
+            ascension_wins: 0,
+            best_act: 1,
+            best_combo: 0,
+            best_single_move: 0,
+            total_joker_pairs: 0,
+            total_triplets: 0,
+            best_coins: 0,
+            total_speed_pairs: 0,
+            seen_talismans: Vec::new(),
+            seen_seals: Vec::new(),
+            seen_boss_ids: Vec::new(),
+        }
+    }
+}
+
+impl MetaProgress {
+    pub fn boss_id(boss: BossKind) -> u8 {
+        match boss {
+            BossKind::BrouillardJade => 0,
+            BossKind::VentContraire(_) => 1,
+            BossKind::TaxeImperiale => 2,
+            BossKind::CoupureCombo => 3,
+            BossKind::OeilDeVerite => 4,
+            BossKind::SceauDuSilence => 5,
+        }
+    }
+
+    pub fn mark_talisman(&mut self, t: TalismanKind) {
+        if !self.seen_talismans.contains(&t) {
+            self.seen_talismans.push(t);
+        }
+    }
+
+    pub fn mark_seal(&mut self, s: RuleSealKind) {
+        if !self.seen_seals.contains(&s) {
+            self.seen_seals.push(s);
+        }
+    }
+
+    pub fn mark_boss(&mut self, boss: BossKind) {
+        let id = Self::boss_id(boss);
+        if !self.seen_boss_ids.contains(&id) {
+            self.seen_boss_ids.push(id);
+        }
+    }
+
+    pub fn has_boss(&self, id: u8) -> bool {
+        self.seen_boss_ids.contains(&id)
+    }
+
+    pub fn total_codex_seen(&self) -> usize {
+        self.seen_talismans.len()
+            + self.seen_seals.len()
+            + self.seen_boss_ids.len()
+            + SpecialTileCodex::all().len()
+    }
+
+    pub fn total_codex_count() -> usize {
+        TalismanKind::all().len() + RuleSealKind::all().len() + 6 + SpecialTileCodex::all().len()
+    }
+
+    pub fn unlocked_condition_count(&self) -> usize {
+        UnlockCondition::all()
+            .into_iter()
+            .filter(|c| c.is_unlocked(self))
+            .count()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CollectionItem {
+    Talisman(TalismanKind),
+    Seal(RuleSealKind),
+    SpecialTile(SpecialTileCodex),
+    Boss(u8),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum ShopOffer {
+    SuitBoost {
+        suit: Suit,
+        add_base: i32,
+        add_mult: i32,
+    },
+    /// `(kind, target_level)` where `target_level` is `1` (new) or `2`/`3` (upgrade owned card).
+    Talisman(TalismanKind, u8),
+    RuleSeal(RuleSealKind),
+    UpgradeBagGold,
+    UpgradeBagJade,
+    AddJokerPair,
+    PruneBag {
+        remove: Suit,
+        focus: Suit,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ShopItem {
+    pub offer: ShopOffer,
+    pub price: i32,
+    pub sold: bool,
+}
+
+impl ShopItem {
+    pub fn draw_card(
+        &self,
+        assets: &TileAssets,
+        rect: Rect,
+        coins: i32,
+        talisman_slots_full: bool,
+        seal_slots_full: bool,
+    ) -> bool {
+        let (mx, my) = mouse_position();
+        let hovered = rect.contains(Vec2::new(mx, my));
+        let slot_full = matches!(self.offer, ShopOffer::Talisman(_, 1)) && talisman_slots_full
+            || matches!(self.offer, ShopOffer::RuleSeal(_)) && seal_slots_full;
+        let can_afford = coins >= self.price;
+        let disabled = self.sold || slot_full || !can_afford;
+        let clicked = hovered && !disabled && is_mouse_button_pressed(MouseButton::Left);
+
+        let (title, subtitle, body, accent) = match self.offer {
+            ShopOffer::SuitBoost {
+                suit,
+                add_base,
+                add_mult,
+            } => {
+                let mut eff = String::new();
+                if add_base > 0 {
+                    eff.push_str(&format!("+{} Base", add_base));
+                }
+                if add_mult > 0 {
+                    if !eff.is_empty() {
+                        eff.push_str(" & ");
+                    }
+                    eff.push_str(&format!("+{} Mult", add_mult));
+                }
+                (
+                    format!("Maitrise: {}", suit.label()),
+                    "Amelioration".to_string(),
+                    eff,
+                    suit.color(),
+                )
+            }
+            ShopOffer::Talisman(t, target_lvl) => {
+                let sub = if target_lvl >= 2 {
+                    format!("UPGRADE Niv.{}->{}", target_lvl - 1, target_lvl)
+                } else {
+                    format!("{} - {}", t.rarity().label(), t.category().label())
+                };
+                let bar_col = if target_lvl >= 2 {
+                    Color::from_rgba(255, 206, 62, 255)
+                } else {
+                    t.rarity().color()
+                };
+                (
+                    if target_lvl >= 2 {
+                        format!("{} (Niv.{})", t.title(), target_lvl)
+                    } else {
+                        t.title().to_string()
+                    },
+                    sub,
+                    t.description_for_level(target_lvl),
+                    bar_col,
+                )
+            }
+            ShopOffer::RuleSeal(s) => (
+                s.title().to_string(),
+                format!("Sceau {}", s.rarity().label()),
+                s.description().to_string(),
+                s.accent(),
+            ),
+            ShopOffer::UpgradeBagGold => (
+                "Tuiles d'Or".to_string(),
+                "Modif. du Sac".to_string(),
+                "2 paires deviennent OR (x2 Base, +2P)".to_string(),
+                Color::from_rgba(218, 162, 24, 255),
+            ),
+            ShopOffer::UpgradeBagJade => (
+                "Tuiles de Jade".to_string(),
+                "Modif. du Sac".to_string(),
+                "1 paire devient JADE (+1 Mult passif)".to_string(),
+                Color::from_rgba(28, 162, 92, 255),
+            ),
+            ShopOffer::AddJokerPair => (
+                "Paire Joker (?)".to_string(),
+                "Modif. du Sac".to_string(),
+                "1 paire devient JOKER universel".to_string(),
+                Color::from_rgba(148, 66, 206, 255),
+            ),
+            ShopOffer::PruneBag { remove, focus } => (
+                format!("Epuration -> {}", focus.label()),
+                "Modif. du Sac".to_string(),
+                format!("Remplace 2 paires {} par {}", remove.label(), focus.label()),
+                focus.color(),
+            ),
+        };
+
+        draw_rectangle(
+            rect.x + 5.0,
+            rect.y + 6.0,
+            rect.w,
+            rect.h,
+            Color::from_rgba(4, 10, 8, 150),
+        );
+
+        let bg = if self.sold {
+            Color::from_rgba(28, 34, 32, 205)
+        } else if disabled {
+            Color::from_rgba(44, 48, 46, 235)
+        } else if hovered {
+            Color::from_rgba(42, 66, 56, 252)
+        } else {
+            Color::from_rgba(30, 48, 40, 245)
+        };
+        draw_rectangle(rect.x, rect.y, rect.w, rect.h, bg);
+        draw_rectangle(rect.x, rect.y, rect.w, 11.0, accent);
+
+        let border = if self.sold {
+            Color::from_rgba(88, 96, 92, 150)
+        } else if disabled {
+            Color::from_rgba(128, 96, 92, 185)
+        } else if hovered {
+            Color::from_rgba(255, 214, 78, 255)
+        } else {
+            Color::from_rgba(180, 170, 138, 200)
+        };
+        draw_rectangle_lines(
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            if hovered && !disabled { 3.5 } else { 2.0 },
+            border,
+        );
+
+        // Price badge top-right
+        let price_txt = if self.sold {
+            "VENDU".to_string()
+        } else {
+            format!("{} P", self.price)
+        };
+        let p_bg = if self.sold {
+            Color::from_rgba(72, 82, 78, 230)
+        } else if can_afford {
+            Color::from_rgba(212, 158, 24, 245)
+        } else {
+            Color::from_rgba(156, 52, 48, 240)
+        };
+        draw_rectangle(rect.x + rect.w - 78.0, rect.y + 18.0, 66.0, 28.0, p_bg);
+        let pd = measure_text(&price_txt, None, 18, 1.0);
+        draw_text(
+            &price_txt,
+            rect.x + rect.w - 45.0 - pd.width * 0.5,
+            rect.y + 38.0,
+            18.0,
+            Color::from_rgba(18, 16, 12, 255),
+        );
+
+        draw_text(
+            &subtitle,
+            rect.x + 14.0,
+            rect.y + 38.0,
+            16.0,
+            Color::from_rgba(205, 212, 198, 220),
+        );
+
+        // Wrapped title & illustrated power tile preview strictly inside card width
+        let inner_w = (rect.w - 28.0).max(80.0);
+        draw_wrapped_text(
+            &title,
+            rect.x + 14.0,
+            rect.y + 66.0,
+            inner_w,
+            19.0,
+            22.0,
+            if self.sold {
+                Color::from_rgba(150, 156, 150, 200)
+            } else {
+                Color::from_rgba(255, 248, 226, 255)
+            },
+        );
+
+        let art_w = 50.0;
+        let art_h = 66.0;
+        let art_x = rect.x + (rect.w - art_w) * 0.5;
+        let art_y = rect.y + 92.0;
+        match self.offer {
+            ShopOffer::Talisman(t, target_lvl) => {
+                draw_power_tile_25d(
+                    assets,
+                    Rect::new(art_x, art_y, art_w, art_h),
+                    t.rarity().color(),
+                    false,
+                    t.index(),
+                    target_lvl,
+                    &t.effect_badge(target_lvl),
+                    if hovered && !disabled { 0.35 } else { 0.0 },
+                    hovered && !disabled,
+                    self.sold,
+                );
+            }
+            ShopOffer::RuleSeal(s) => {
+                draw_power_tile_25d(
+                    assets,
+                    Rect::new(art_x, art_y, art_w, art_h),
+                    s.rarity().color(),
+                    true,
+                    s.index(),
+                    1,
+                    s.effect_badge(),
+                    if hovered && !disabled { 0.35 } else { 0.0 },
+                    hovered && !disabled,
+                    self.sold,
+                );
+            }
+            ShopOffer::AddJokerPair => {
+                draw_texture_ex(
+                    &assets.icon_joker,
+                    rect.x + (rect.w - 58.0) * 0.5,
+                    art_y + 4.0,
+                    WHITE,
+                    DrawTextureParams {
+                        dest_size: Some(vec2(58.0, 58.0)),
+                        ..Default::default()
+                    },
+                );
+            }
+            _ => {}
+        }
+
+        let has_preview = matches!(
+            self.offer,
+            ShopOffer::Talisman(_, _) | ShopOffer::RuleSeal(_) | ShopOffer::AddJokerPair
+        );
+        let box_y = if has_preview {
+            rect.y + rect.h * 0.60
+        } else {
+            rect.y + rect.h * 0.45
+        };
+        let box_h = if has_preview {
+            rect.h * 0.25
+        } else {
+            rect.h * 0.34
+        };
+        draw_rectangle(
+            rect.x + 12.0,
+            box_y,
+            rect.w - 24.0,
+            box_h,
+            Color::from_rgba(16, 26, 22, 205),
+        );
+        draw_centered_wrapped_text(
+            &body,
+            rect.x + rect.w * 0.5,
+            box_y + 24.0,
+            rect.w - 36.0,
+            15.0,
+            19.0,
+            Color::from_rgba(255, 218, 102, 255),
+        );
+
+        let cta = if self.sold {
+            "Deja achete"
+        } else if slot_full {
+            "Emplacements pleins"
+        } else if !can_afford {
+            "Pieces insuffisantes"
+        } else if hovered {
+            "Cliquer pour acheter"
+        } else {
+            "Acheter"
+        };
+        let cta_col = if self.sold {
+            Color::from_rgba(145, 155, 148, 210)
+        } else if disabled {
+            Color::from_rgba(218, 118, 108, 235)
+        } else {
+            Color::from_rgba(168, 238, 192, 245)
+        };
+        let dims = measure_text(cta, None, 18, 1.0);
+        draw_text(
+            cta,
+            rect.x + (rect.w - dims.width) * 0.5,
+            rect.y + rect.h - 18.0,
+            18.0,
+            cta_col,
+        );
+
+        clicked
+    }
+}
+
+/// Draws the top HUD bar background.
+pub fn draw_top_bar_bg(w: f32, h: f32) {
+    draw_rectangle(0.0, 0.0, w, h, Color::from_rgba(14, 30, 23, 242));
+    draw_line(0.0, h, w, h, 2.5, Color::from_rgba(204, 168, 72, 200));
+}
+
+pub struct SettingsAction {
+    pub close: bool,
+    pub changed_classic_size: bool,
+    pub test_gong: bool,
+    pub clicked_any: bool,
+}
+
+/// Draws the Settings / Accessibility modal with live tile preview.
+pub fn draw_settings_modal(
+    assets: &TileAssets,
+    settings: &mut VisualSettings,
+    sound_enabled: &mut bool,
+) -> SettingsAction {
+    let sw = screen_width();
+    let sh = screen_height();
+    let mut act = SettingsAction {
+        close: false,
+        changed_classic_size: false,
+        test_gong: false,
+        clicked_any: false,
+    };
+
+    draw_rectangle(0.0, 0.0, sw, sh, Color::from_rgba(4, 10, 8, 185));
+
+    let pw = (sw * 0.72).clamp(620.0, 880.0);
+    let ph = (sh * 0.78).clamp(440.0, 560.0);
+    let px = (sw - pw) * 0.5;
+    let py = (sh - ph) * 0.5;
+
+    draw_rectangle(px, py, pw, ph, Color::from_rgba(18, 38, 29, 250));
+    draw_rectangle_lines(px, py, pw, ph, 3.0, Color::from_rgba(232, 194, 88, 255));
+
+    let title = "Parametres & Lisibilite";
+    draw_text(
+        title,
+        px + 28.0,
+        py + 48.0,
+        32.0,
+        Color::from_rgba(255, 220, 106, 255),
+    );
+    draw_line(
+        px + 24.0,
+        py + 64.0,
+        px + pw - 24.0,
+        py + 64.0,
+        1.5,
+        Color::from_rgba(180, 160, 100, 150),
+    );
+
+    let left_x = px + 30.0;
+    let btn_x = px + pw * 0.44;
+    let btn_w = (pw * 0.30).clamp(180.0, 250.0);
+    let row_h = 68.0;
+
+    let y1 = py + 92.0;
+    draw_text("Taille des chiffres :", left_x, y1 + 32.0, 23.0, WHITE);
+    let b_digit = Button::new(
+        Rect::new(btn_x, y1, btn_w, 48.0),
+        settings.digit_size.label(),
+        Color::from_rgba(42, 108, 76, 255),
+    );
+    if b_digit.draw_and_check() {
+        settings.digit_size = settings.digit_size.next();
+        act.clicked_any = true;
+    }
+
+    let y2 = y1 + row_h;
+    draw_text("Plateau Classique :", left_x, y2 + 32.0, 23.0, WHITE);
+    let size_lbl = if settings.large_classic_board {
+        "Grandes tuiles (40)"
+    } else {
+        "Standard (72)"
+    };
+    let b_size = Button::new(
+        Rect::new(btn_x, y2, btn_w, 48.0),
+        size_lbl,
+        Color::from_rgba(44, 96, 114, 255),
+    );
+    if b_size.draw_and_check() {
+        settings.large_classic_board = !settings.large_classic_board;
+        act.changed_classic_size = true;
+        act.clicked_any = true;
+    }
+
+    let y3 = y2 + row_h;
+    draw_text("Contraste bloquees :", left_x, y3 + 32.0, 23.0, WHITE);
+    let contrast_lbl = if settings.high_contrast_blocked {
+        "Fort (tres net)"
+    } else {
+        "Doux"
+    };
+    let b_contrast = Button::new(
+        Rect::new(btn_x, y3, btn_w, 48.0),
+        contrast_lbl,
+        Color::from_rgba(116, 88, 42, 255),
+    );
+    if b_contrast.draw_and_check() {
+        settings.high_contrast_blocked = !settings.high_contrast_blocked;
+        act.clicked_any = true;
+    }
+
+    let y4 = y3 + row_h;
+    draw_text("Effets sonores :", left_x, y4 + 32.0, 23.0, WHITE);
+    let audio_lbl = if *sound_enabled { "Active" } else { "Coupe" };
+    let audio_col = if *sound_enabled {
+        Color::from_rgba(38, 118, 74, 255)
+    } else {
+        Color::from_rgba(120, 52, 52, 255)
+    };
+    let b_audio = Button::new(Rect::new(btn_x, y4, btn_w * 0.52, 48.0), audio_lbl, audio_col);
+    if b_audio.draw_and_check() {
+        *sound_enabled = !*sound_enabled;
+        act.clicked_any = true;
+    }
+    let mut b_gong = Button::new(
+        Rect::new(btn_x + btn_w * 0.56, y4, btn_w * 0.44, 48.0),
+        "Test Gong",
+        Color::from_rgba(148, 108, 36, 255),
+    );
+    b_gong.enabled = *sound_enabled;
+    if b_gong.draw_and_check() {
+        act.test_gong = true;
+    }
+
+    // Live Preview box on the right side
+    let prev_x = btn_x + btn_w + 26.0;
+    let prev_w = (px + pw - prev_x - 24.0).max(110.0);
+    draw_rectangle(prev_x, y1, prev_w, row_h * 3.6, Color::from_rgba(12, 26, 20, 210));
+    draw_rectangle_lines(
+        prev_x,
+        y1,
+        prev_w,
+        row_h * 3.6,
+        1.5,
+        Color::from_rgba(160, 148, 106, 160),
+    );
+    draw_text(
+        "Apercu :",
+        prev_x + 12.0,
+        y1 + 26.0,
+        19.0,
+        Color::from_rgba(225, 232, 218, 230),
+    );
+
+    let tile_w = (prev_w * 0.56).clamp(46.0, 74.0);
+    let tile_h = tile_w * 1.30;
+    let tx = prev_x + (prev_w - tile_w) * 0.46;
+    draw_tile_25d(
+        assets,
+        settings,
+        TileKind::Bamboo(7),
+        TileMaterial::Normal,
+        false,
+        Rect::new(tx, y1 + 38.0, tile_w, tile_h),
+        6.0,
+        true,
+        false,
+        false,
+        false,
+    );
+    draw_tile_25d(
+        assets,
+        settings,
+        TileKind::Character(5),
+        TileMaterial::Normal,
+        false,
+        Rect::new(tx, y1 + 48.0 + tile_h + 10.0, tile_w, tile_h),
+        6.0,
+        false,
+        false,
+        false,
+        false,
+    );
+
+    let close_btn = Button::new(
+        Rect::new(px + (pw - 220.0) * 0.5, py + ph - 68.0, 220.0, 48.0),
+        "Fermer",
+        Color::from_rgba(124, 58, 48, 255),
+    );
+    if close_btn.draw_and_check() || is_key_pressed(KeyCode::Escape) {
+        act.close = true;
+        act.clicked_any = true;
+    }
+
+    act
+}
+
+fn all_tiles_of_suit(suit: Suit) -> Vec<(TileKind, String)> {
+    match suit {
+        Suit::Bamboo => (1..=9)
+            .map(|n| (TileKind::Bamboo(n), format!("Bambou {n}")))
+            .collect(),
+        Suit::Circle => (1..=9)
+            .map(|n| (TileKind::Circle(n), format!("Cercle {n}")))
+            .collect(),
+        Suit::Character => (1..=9)
+            .map(|n| (TileKind::Character(n), format!("Caract. {n}")))
+            .collect(),
+        Suit::Wind => vec![
+            (TileKind::Wind(WindDir::East), "Est (E)".to_string()),
+            (TileKind::Wind(WindDir::South), "Sud (S)".to_string()),
+            (TileKind::Wind(WindDir::West), "Ouest (O)".to_string()),
+            (TileKind::Wind(WindDir::North), "Nord (N)".to_string()),
+        ],
+        Suit::Dragon => vec![
+            (TileKind::Dragon(DragonKind::Red), "Rouge (R)".to_string()),
+            (TileKind::Dragon(DragonKind::Green), "Vert (V)".to_string()),
+            (TileKind::Dragon(DragonKind::Blue), "Bleu (B)".to_string()),
+        ],
+        Suit::Season => vec![
+            (TileKind::Season(1), "Printemps".to_string()),
+            (TileKind::Season(2), "Ete".to_string()),
+            (TileKind::Season(3), "Automne".to_string()),
+            (TileKind::Season(4), "Hiver".to_string()),
+        ],
+    }
+}
+
+/// Draws the interactive Info / Families guide modal with wrapped text and per-family tile gallery.
+pub fn draw_info_modal(
+    assets: &TileAssets,
+    settings: &VisualSettings,
+    show_ascension_stats: bool,
+    suit_base_bonus: &[i32; 6],
+    suit_mult_bonus: &[i32; 6],
+    remaining_by_suit: &[usize; 6],
+    selected_suit: &mut Option<Suit>,
+) -> bool {
+    let sw = screen_width();
+    let sh = screen_height();
+
+    draw_rectangle(0.0, 0.0, sw, sh, Color::from_rgba(4, 10, 8, 195));
+
+    let pw = (sw * 0.88).clamp(740.0, 1080.0);
+    let ph = (sh * 0.86).clamp(520.0, 650.0);
+    let px = (sw - pw) * 0.5;
+    let py = (sh - ph) * 0.5;
+
+    draw_rectangle(px, py, pw, ph, Color::from_rgba(18, 38, 29, 252));
+    draw_rectangle_lines(px, py, pw, ph, 3.0, Color::from_rgba(232, 194, 88, 255));
+
+    // Detailed gallery view for one chosen suit
+    if let Some(suit) = *selected_suit {
+        let title = format!("Famille : {} (toutes les tuiles)", suit.label());
+        let td = measure_text(&title, None, 30, 1.0);
+        draw_text(
+            &title,
+            px + (pw - td.width) * 0.5,
+            py + 46.0,
+            30.0,
+            Color::from_rgba(255, 222, 108, 255),
+        );
+        let note = match suit {
+            Suit::Season => "Toutes les Saisons s'associent entre elles (Printemps + Hiver OK !).",
+            _ => "Associez 2 tuiles identiques et libres (rien dessus, gauche ou droite libre).",
+        };
+        draw_centered_wrapped_text(
+            note,
+            px + pw * 0.5,
+            py + 76.0,
+            pw - 80.0,
+            18.0,
+            22.0,
+            Color::from_rgba(218, 232, 220, 235),
+        );
+
+        let entries = all_tiles_of_suit(suit);
+        let cols = entries.len().min(5);
+        let rows = entries.len().div_ceil(cols);
+        let cell_w = ((pw - 84.0) / cols as f32).clamp(110.0, 180.0);
+        let cell_h = ((ph - 205.0) / rows as f32).clamp(120.0, 178.0);
+        let grid_w = cell_w * cols as f32;
+        let grid_h = cell_h * rows as f32;
+        let start_x = px + (pw - grid_w) * 0.5;
+        let start_y = py + 98.0 + ((ph - 196.0) - grid_h) * 0.5;
+
+        for (i, (kind, name)) in entries.iter().enumerate() {
+            let r = i / cols;
+            let c = i % cols;
+            let in_this_row = (entries.len() - r * cols).min(cols);
+            let row_offset = (cols - in_this_row) as f32 * cell_w * 0.5;
+            let cx = start_x + row_offset + c as f32 * cell_w;
+            let cy = start_y + r as f32 * cell_h;
+
+            draw_rectangle(
+                cx + 6.0,
+                cy + 6.0,
+                cell_w - 12.0,
+                cell_h - 12.0,
+                Color::from_rgba(24, 48, 38, 235),
+            );
+            draw_rectangle_lines(
+                cx + 6.0,
+                cy + 6.0,
+                cell_w - 12.0,
+                cell_h - 12.0,
+                1.5,
+                Color::new(suit.color().r, suit.color().g, suit.color().b, 0.7),
+            );
+
+            let th = (cell_h * 0.56).clamp(60.0, 96.0);
+            let tw = th / 1.30;
+            let tx = cx + (cell_w - tw) * 0.46;
+            let ty = cy + 16.0;
+            draw_tile_25d(
+                assets,
+                settings,
+                *kind,
+                TileMaterial::Normal,
+                false,
+                Rect::new(tx, ty, tw, th),
+                5.0,
+                true,
+                false,
+                false,
+                false,
+            );
+
+            let nd = measure_text(name, None, 17, 1.0);
+            draw_text(
+                name,
+                cx + (cell_w - nd.width) * 0.5,
+                ty + th + 24.0,
+                17.0,
+                Color::from_rgba(250, 246, 232, 255),
+            );
+            let pts = format!("Base: {} pts", kind.base_points());
+            let pd = measure_text(&pts, None, 15, 1.0);
+            draw_text(
+                &pts,
+                cx + (cell_w - pd.width) * 0.5,
+                ty + th + 44.0,
+                15.0,
+                Color::from_rgba(250, 212, 98, 240),
+            );
+        }
+
+        let gap = 20.0;
+        let bw = 240.0;
+        let bx = px + (pw - (bw * 2.0 + gap)) * 0.5;
+        let by = py + ph - 64.0;
+        let back_btn = Button::new(
+            Rect::new(bx, by, bw, 46.0),
+            "Retour aux familles",
+            Color::from_rgba(44, 92, 112, 255),
+        );
+        let close_btn = Button::new(
+            Rect::new(bx + bw + gap, by, bw, 46.0),
+            "Fermer",
+            Color::from_rgba(124, 58, 48, 255),
+        );
+        if back_btn.draw_and_check() {
+            *selected_suit = None;
+        }
+        return close_btn.draw_and_check() || is_key_pressed(KeyCode::Escape);
+    }
+
+    // Overview mode: 6 clickable, properly wrapped family cards
+    let title = if show_ascension_stats {
+        "Guide des Familles & Bonus Ascension"
+    } else {
+        "Guide des Familles de Tuiles"
+    };
+    let td = measure_text(title, None, 30, 1.0);
+    draw_text(
+        title,
+        px + (pw - td.width) * 0.5,
+        py + 42.0,
+        30.0,
+        Color::from_rgba(255, 220, 106, 255),
+    );
+    draw_centered_wrapped_text(
+        "Cliquez sur une famille pour voir TOUTES ses tuiles. Materiaux : OR (x2 Base, +2P), JD (+1 Mult passif), ? JOKER (universel).",
+        px + pw * 0.5,
+        py + 68.0,
+        pw - 70.0,
+        16.0,
+        20.0,
+        Color::from_rgba(214, 228, 218, 230),
+    );
+
+    let families: [(Suit, &str, &str, TileKind, TileKind); 6] = [
+        (
+            Suit::Bamboo,
+            "1 a 9 (tiges de bambou + grue)",
+            "Base: 17 a 33 pts",
+            TileKind::Bamboo(1),
+            TileKind::Bamboo(5),
+        ),
+        (
+            Suit::Circle,
+            "1 a 9 (pieces lotus bleues)",
+            "Base: 17 a 33 pts",
+            TileKind::Circle(1),
+            TileKind::Circle(6),
+        ),
+        (
+            Suit::Character,
+            "1 a 9 + sceau rouge Wan",
+            "Base: 17 a 33 pts",
+            TileKind::Character(3),
+            TileKind::Character(8),
+        ),
+        (
+            Suit::Wind,
+            "4 Vents : Est (E), Sud (S), Ouest (O), Nord (N)",
+            "Base: 32 pts",
+            TileKind::Wind(WindDir::East),
+            TileKind::Wind(WindDir::North),
+        ),
+        (
+            Suit::Dragon,
+            "3 Dragons : Rouge (R), Vert (V), Bleu (B)",
+            "Base: 40 pts",
+            TileKind::Dragon(DragonKind::Red),
+            TileKind::Dragon(DragonKind::Green),
+        ),
+        (
+            Suit::Season,
+            "Printemps, Ete, Automne, Hiver (toutes compatibles !)",
+            "Base: 50 pts",
+            TileKind::Season(1),
+            TileKind::Season(3),
+        ),
+    ];
+
+    let gap = 16.0;
+    let cols = 2;
+    let rows = 3;
+    let card_w = (pw - 56.0 - gap) / cols as f32;
+    let card_h = (ph - 178.0 - gap * 2.0) / rows as f32;
+    let (mx, my) = mouse_position();
+
+    for (idx, &(suit, desc, base_txt, sample_a, sample_b)) in families.iter().enumerate() {
+        let c = idx % cols;
+        let r = idx / cols;
+        let cx = px + 28.0 + (c as f32) * (card_w + gap);
+        let cy = py + 94.0 + (r as f32) * (card_h + gap);
+        let rect = Rect::new(cx, cy, card_w, card_h);
+        let hovered = rect.contains(Vec2::new(mx, my));
+
+        draw_rectangle(
+            cx,
+            cy,
+            card_w,
+            card_h,
+            if hovered {
+                Color::from_rgba(32, 62, 48, 248)
+            } else {
+                Color::from_rgba(24, 48, 38, 240)
+            },
+        );
+        draw_rectangle(cx, cy, 8.0, card_h, suit.color());
+        draw_rectangle_lines(
+            cx,
+            cy,
+            card_w,
+            card_h,
+            if hovered { 2.8 } else { 1.5 },
+            if hovered {
+                Color::from_rgba(255, 218, 92, 255)
+            } else {
+                Color::from_rgba(166, 158, 122, 160)
+            },
+        );
+
+        let th = (card_h * 0.68).clamp(52.0, 88.0);
+        let tw = th / 1.30;
+        let ty = cy + (card_h - th) * 0.45;
+        draw_tile_25d(
+            assets,
+            settings,
+            sample_a,
+            TileMaterial::Normal,
+            false,
+            Rect::new(cx + 16.0, ty, tw, th),
+            4.0,
+            true,
+            false,
+            false,
+            false,
+        );
+        draw_tile_25d(
+            assets,
+            settings,
+            sample_b,
+            TileMaterial::Normal,
+            false,
+            Rect::new(cx + 22.0 + tw * 1.08, ty, tw, th),
+            4.0,
+            true,
+            false,
+            false,
+            false,
+        );
+
+        let text_x = cx + 34.0 + tw * 2.20;
+        let text_max_w = (cx + card_w - text_x - 14.0).max(100.0);
+
+        draw_text(
+            suit.label(),
+            text_x,
+            cy + 26.0,
+            23.0,
+            Color::from_rgba(255, 244, 210, 255),
+        );
+
+        let mut next_y = draw_wrapped_text(
+            desc,
+            text_x,
+            cy + 48.0,
+            text_max_w,
+            16.0,
+            19.0,
+            Color::from_rgba(214, 228, 216, 235),
+        );
+        draw_text(
+            base_txt,
+            text_x,
+            next_y + 2.0,
+            16.0,
+            Color::from_rgba(246, 208, 102, 245),
+        );
+        next_y += 22.0;
+
+        if show_ascension_stats {
+            let bonus_str = format!(
+                "+{} Base, +{} Mult  |  {} tuiles",
+                suit_base_bonus[idx], suit_mult_bonus[idx], remaining_by_suit[idx]
+            );
+            draw_wrapped_text(
+                &bonus_str,
+                text_x,
+                next_y + 2.0,
+                text_max_w,
+                15.0,
+                18.0,
+                Color::from_rgba(128, 232, 190, 250),
+            );
+        } else {
+            draw_text(
+                "Cliquer: voir toutes les tuiles",
+                text_x,
+                cy + card_h - 14.0,
+                14.0,
+                Color::from_rgba(156, 216, 188, 210),
+            );
+        }
+
+        if hovered && is_mouse_button_pressed(MouseButton::Left) {
+            *selected_suit = Some(suit);
+        }
+    }
+
+    let close_btn = Button::new(
+        Rect::new(px + (pw - 220.0) * 0.5, py + ph - 62.0, 220.0, 46.0),
+        "Fermer",
+        Color::from_rgba(124, 58, 48, 255),
+    );
+    close_btn.draw_and_check() || is_key_pressed(KeyCode::Escape)
+}
+
+/// Draws the wide tabbed Collection / Codex modal with rarities, categories, unlocks, Boss personas, and details.
+pub fn draw_collection_modal(
+    assets: &TileAssets,
+    meta: &MetaProgress,
+    tab: &mut CollectionTab,
+    talisman_filter: &mut Option<TalismanCategory>,
+    selected_detail: &mut Option<CollectionItem>,
+) -> bool {
+    let sw = screen_width();
+    let sh = screen_height();
+
+    draw_rectangle(0.0, 0.0, sw, sh, Color::from_rgba(4, 10, 8, 206));
+
+    let pw = (sw * 0.90).clamp(820.0, 1180.0);
+    let ph = (sh * 0.88).clamp(560.0, 700.0);
+    let px = (sw - pw) * 0.5;
+    let py = (sh - ph) * 0.5;
+
+    draw_rectangle(px, py, pw, ph, Color::from_rgba(16, 34, 26, 253));
+    draw_rectangle_lines(px, py, pw, ph, 3.0, Color::from_rgba(232, 194, 88, 255));
+
+    let total_seen = meta.total_codex_seen();
+    let total_max = MetaProgress::total_codex_count();
+    let title = format!(
+        "Collection & Codex ({total_seen} / {total_max})   |   Defis Unlock : {} / 10",
+        meta.unlocked_condition_count()
+    );
+    let td = measure_text(&title, None, 26, 1.0);
+    draw_text(
+        &title,
+        px + (pw - td.width) * 0.5,
+        py + 36.0,
+        26.0,
+        Color::from_rgba(255, 222, 108, 255),
+    );
+
+    let (mx, my) = mouse_position();
+    let detail_open = selected_detail.is_some();
+
+    // 5-Tab Bar
+    let tabs = [
+        (CollectionTab::Talismans, format!("Talismans ({}/20)", meta.seen_talismans.len())),
+        (CollectionTab::Seals, format!("Sceaux ({}/8)", meta.seen_seals.len())),
+        (CollectionTab::SpecialTiles, "Tuiles & Jokers (6)".to_string()),
+        (CollectionTab::Bosses, format!("Boss ({}/6)", meta.seen_boss_ids.len())),
+        (CollectionTab::Unlocks, format!("Defis Unlock ({}/10)", meta.unlocked_condition_count())),
+    ];
+    let tab_gap = 8.0;
+    let tab_w = (pw - 52.0 - tab_gap * 4.0) / 5.0;
+    let tab_y = py + 52.0;
+    let tab_h = 38.0;
+    for (i, (t_id, t_lbl)) in tabs.iter().enumerate() {
+        let rect = Rect::new(px + 26.0 + i as f32 * (tab_w + tab_gap), tab_y, tab_w, tab_h);
+        let active = *tab == *t_id;
+        let hov = !detail_open && rect.contains(Vec2::new(mx, my));
+        draw_rectangle(
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            if active {
+                Color::from_rgba(52, 108, 82, 255)
+            } else if hov {
+                Color::from_rgba(38, 66, 54, 245)
+            } else {
+                Color::from_rgba(24, 42, 34, 235)
+            },
+        );
+        draw_rectangle_lines(
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            if active { 2.5 } else { 1.5 },
+            if active {
+                Color::from_rgba(255, 218, 96, 255)
+            } else {
+                Color::from_rgba(128, 148, 134, 175)
+            },
+        );
+        let ld = measure_text(t_lbl, None, 15, 1.0);
+        draw_text(
+            t_lbl,
+            rect.x + (rect.w - ld.width) * 0.5,
+            rect.y + 24.0,
+            15.0,
+            if active { WHITE } else { Color::from_rgba(208, 224, 214, 230) },
+        );
+        if hov && is_mouse_button_pressed(MouseButton::Left) {
+            *tab = *t_id;
+        }
+    }
+
+    let content_top = tab_y + tab_h + 14.0;
+    let content_bottom = py + ph - 72.0;
+    let content_h = (content_bottom - content_top).max(200.0);
+    let inner_x = px + 26.0;
+    let inner_w = pw - 52.0;
+
+    let bosses: [(u8, &str, &str, &str); 6] = [
+        (0, "Kurogiri - Brouillard", "Maitre du Brouillard", "Tuiles du bas (z=0) face cachee tant qu'elles sont bloquees."),
+        (1, "Fujin - Vent Contraire", "Esprit des Vents", "Une famille aleatoire rapporte 0 Base (le combo continue !)."),
+        (2, "Shogun - Taxe Imperiale", "Collecteur Imperial", "Melanger le plateau coute 3 Pieces au lieu d'etre gratuit."),
+        (3, "Kitsune - Coupure Combo", "Renard Coupe-Combo", "Changer de famille en cours de serie retire 40 points."),
+        (4, "Juge - Oeil de Verite", "Oeil Inflexible", "Tous les Jokers (?) sont neutralises sur ce Boss !"),
+        (5, "Moine - Sceau Silence", "Gardien Muet", "Tous les Talismans passifs sont desactives sur ce Boss !"),
+    ];
+
+    match *tab {
+        CollectionTab::Talismans => {
+            // Category sub-filter pills
+            let pill_gap = 6.0;
+            let pill_w = (inner_w - pill_gap * 6.0) / 7.0;
+            let pill_h = 28.0;
+            let all_opts: [Option<TalismanCategory>; 7] = [
+                None,
+                Some(TalismanCategory::Famille),
+                Some(TalismanCategory::Combo),
+                Some(TalismanCategory::Joker),
+                Some(TalismanCategory::Economie),
+                Some(TalismanCategory::Vitesse),
+                Some(TalismanCategory::Legendaire),
+            ];
+            for (i, opt) in all_opts.iter().enumerate() {
+                let rect = Rect::new(inner_x + i as f32 * (pill_w + pill_gap), content_top, pill_w, pill_h);
+                let active = *talisman_filter == *opt;
+                let hov = !detail_open && rect.contains(Vec2::new(mx, my));
+                let col = opt.map_or(Color::from_rgba(148, 178, 162, 255), |c| c.color());
+                draw_rectangle(
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    rect.h,
+                    if active {
+                        Color::from_rgba(44, 72, 60, 255)
+                    } else if hov {
+                        Color::from_rgba(34, 54, 46, 240)
+                    } else {
+                        Color::from_rgba(22, 36, 30, 230)
+                    },
+                );
+                draw_rectangle_lines(
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    rect.h,
+                    if active { 2.0 } else { 1.0 },
+                    if active { col } else { Color::from_rgba(92, 114, 102, 160) },
+                );
+                let lbl = opt.map_or("Tous", |c| c.label());
+                let ld = measure_text(lbl, None, 14, 1.0);
+                draw_text(
+                    lbl,
+                    rect.x + (rect.w - ld.width) * 0.5,
+                    rect.y + 19.0,
+                    14.0,
+                    if active { WHITE } else { Color::from_rgba(196, 214, 204, 225) },
+                );
+                if hov && is_mouse_button_pressed(MouseButton::Left) {
+                    *talisman_filter = *opt;
+                }
+            }
+
+            let list: Vec<TalismanKind> = TalismanKind::all()
+                .into_iter()
+                .filter(|t| talisman_filter.is_none_or(|c| t.category() == c))
+                .collect();
+            let grid_y = content_top + pill_h + 10.0;
+            let cols = 5usize;
+            let rows = 4usize;
+            let gap = 8.0;
+            let cw = (inner_w - gap * (cols - 1) as f32) / cols as f32;
+            let ch = ((content_bottom - grid_y - gap * (rows - 1) as f32) / rows as f32).clamp(68.0, 96.0);
+
+            for (i, &t) in list.iter().enumerate() {
+                let r = i / cols;
+                let c = i % cols;
+                let rect = Rect::new(inner_x + c as f32 * (cw + gap), grid_y + r as f32 * (ch + gap), cw, ch);
+                let unlocked = t.is_unlocked(meta);
+                let seen = meta.seen_talismans.contains(&t);
+                let hov = !detail_open && rect.contains(Vec2::new(mx, my));
+                let bg = if !unlocked {
+                    Color::from_rgba(34, 24, 24, 232)
+                } else if seen {
+                    Color::from_rgba(24, 48, 38, 248)
+                } else {
+                    Color::from_rgba(26, 34, 32, 232)
+                };
+                draw_rectangle(rect.x, rect.y, rect.w, rect.h, bg);
+                let stripe = if !unlocked {
+                    Color::from_rgba(128, 62, 56, 255)
+                } else {
+                    t.rarity().color()
+                };
+                draw_rectangle(rect.x, rect.y, rect.w, 6.0, stripe);
+                draw_rectangle_lines(
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    rect.h,
+                    if hov { 2.8 } else { 1.4 },
+                    if hov {
+                        Color::from_rgba(255, 220, 96, 255)
+                    } else if unlocked && seen {
+                        t.accent()
+                    } else {
+                        Color::from_rgba(110, 118, 114, 165)
+                    },
+                );
+
+                // Rarity pill top-right
+                let r_tag = t.rarity().short_tag();
+                draw_rectangle(rect.x + rect.w - 26.0, rect.y + 10.0, 20.0, 17.0, t.rarity().color());
+                draw_text(r_tag, rect.x + rect.w - 20.0, rect.y + 23.0, 13.0, Color::from_rgba(16, 18, 16, 255));
+
+                // Category mini-tag top-left
+                draw_text(
+                    t.category().label(),
+                    rect.x + 8.0,
+                    rect.y + 22.0,
+                    12.0,
+                    t.category().color(),
+                );
+
+                let (lbl, lcol) = if !unlocked {
+                    ("VERROUILLE", Color::from_rgba(232, 148, 118, 235))
+                } else if seen {
+                    (t.title(), WHITE)
+                } else {
+                    ("??? (Boutique)", Color::from_rgba(168, 182, 176, 225))
+                };
+                if unlocked && seen {
+                    let pt_h = (ch - 32.0).clamp(38.0, 58.0);
+                    let pt_w = pt_h * 0.76;
+                    draw_power_tile_25d(
+                        assets,
+                        Rect::new(rect.x + 8.0, rect.y + 27.0, pt_w, pt_h),
+                        t.rarity().color(),
+                        false,
+                        t.index(),
+                        1,
+                        "",
+                        if hov { 0.2 } else { 0.0 },
+                        hov,
+                        false,
+                    );
+                    draw_centered_wrapped_text(
+                        lbl,
+                        rect.x + pt_w + 10.0 + (rect.w - pt_w - 16.0) * 0.5,
+                        rect.y + ch * 0.56,
+                        rect.w - pt_w - 20.0,
+                        13.0,
+                        16.0,
+                        lcol,
+                    );
+                } else {
+                    draw_centered_wrapped_text(
+                        lbl,
+                        rect.x + rect.w * 0.5,
+                        rect.y + ch * 0.56,
+                        rect.w - 14.0,
+                        14.0,
+                        17.0,
+                        lcol,
+                    );
+                }
+                if hov && is_mouse_button_pressed(MouseButton::Left) {
+                    *selected_detail = Some(CollectionItem::Talisman(t));
+                }
+            }
+        }
+        CollectionTab::Seals => {
+            let cols = 4usize;
+            let rows = 2usize;
+            let gap = 14.0;
+            let cw = (inner_w - gap * (cols - 1) as f32) / cols as f32;
+            let ch = ((content_h - 16.0 - gap) / rows as f32).clamp(140.0, 200.0);
+            for (i, &s) in RuleSealKind::all().iter().enumerate() {
+                let r = i / cols;
+                let c = i % cols;
+                let rect = Rect::new(inner_x + c as f32 * (cw + gap), content_top + 8.0 + r as f32 * (ch + gap), cw, ch);
+                let unlocked = s.is_unlocked(meta);
+                let seen = meta.seen_seals.contains(&s);
+                let hov = !detail_open && rect.contains(Vec2::new(mx, my));
+                draw_rectangle(
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    rect.h,
+                    if !unlocked {
+                        Color::from_rgba(36, 24, 28, 235)
+                    } else if seen {
+                        Color::from_rgba(36, 26, 48, 248)
+                    } else {
+                        Color::from_rgba(26, 30, 32, 232)
+                    },
+                );
+                draw_rectangle(rect.x, rect.y, rect.w, 8.0, if unlocked { s.accent() } else { Color::from_rgba(128, 62, 56, 255) });
+                draw_rectangle_lines(
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    rect.h,
+                    if hov { 3.0 } else { 1.5 },
+                    if hov { Color::from_rgba(255, 218, 92, 255) } else { s.rarity().color() },
+                );
+                draw_text(s.rarity().label(), rect.x + 12.0, rect.y + 28.0, 14.0, s.rarity().color());
+                let lbl = if !unlocked {
+                    "VERROUILLE"
+                } else if seen {
+                    s.title()
+                } else {
+                    "???"
+                };
+                if unlocked && seen {
+                    draw_power_tile_25d(
+                        assets,
+                        Rect::new(rect.x + rect.w * 0.5 - 24.0, rect.y + 30.0, 48.0, 62.0),
+                        s.rarity().color(),
+                        true,
+                        s.index(),
+                        1,
+                        s.effect_badge(),
+                        if hov { 0.2 } else { 0.0 },
+                        hov,
+                        false,
+                    );
+                    draw_centered_wrapped_text(lbl, rect.x + rect.w * 0.5, rect.y + 108.0, rect.w - 16.0, 16.0, 19.0, WHITE);
+                    draw_centered_wrapped_text(s.description(), rect.x + rect.w * 0.5, rect.y + 130.0, rect.w - 20.0, 12.0, 15.0, Color::from_rgba(216, 228, 220, 230));
+                } else {
+                    draw_centered_wrapped_text(lbl, rect.x + rect.w * 0.5, rect.y + 62.0, rect.w - 20.0, 19.0, 22.0, Color::from_rgba(224, 174, 138, 235));
+                    let desc = if !unlocked {
+                        s.unlock_condition().map_or("", |u| u.requirement_text())
+                    } else {
+                        "Apparait dans la Boutique Ascension"
+                    };
+                    draw_centered_wrapped_text(desc, rect.x + rect.w * 0.5, rect.y + 102.0, rect.w - 24.0, 14.0, 18.0, Color::from_rgba(216, 228, 220, 230));
+                }
+                if hov && is_mouse_button_pressed(MouseButton::Left) {
+                    *selected_detail = Some(CollectionItem::Seal(s));
+                }
+            }
+        }
+        CollectionTab::SpecialTiles => {
+            let cols = 3usize;
+            let rows = 2usize;
+            let gap = 14.0;
+            let cw = (inner_w - gap * (cols - 1) as f32) / cols as f32;
+            let ch = ((content_h - 16.0 - gap) / rows as f32).clamp(140.0, 200.0);
+            for (i, &st) in SpecialTileCodex::all().iter().enumerate() {
+                let r = i / cols;
+                let c = i % cols;
+                let rect = Rect::new(inner_x + c as f32 * (cw + gap), content_top + 8.0 + r as f32 * (ch + gap), cw, ch);
+                let hov = !detail_open && rect.contains(Vec2::new(mx, my));
+                draw_rectangle(rect.x, rect.y, rect.w, rect.h, Color::from_rgba(24, 44, 36, 246));
+                draw_rectangle(rect.x, rect.y, rect.w, 8.0, st.accent());
+                draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, if hov { 3.0 } else { 1.6 }, if hov { Color::from_rgba(255, 220, 96, 255) } else { st.rarity().color() });
+                draw_text(st.rarity().label(), rect.x + 12.0, rect.y + 28.0, 14.0, st.rarity().color());
+                draw_text(st.short_tag(), rect.x + rect.w - 64.0, rect.y + 28.0, 14.0, st.accent());
+                if matches!(st, SpecialTileCodex::JokerUniversel | SpecialTileCodex::JokerOr | SpecialTileCodex::JokerJade) {
+                    draw_texture_ex(
+                        &assets.icon_joker,
+                        rect.x + rect.w * 0.5 - 24.0,
+                        rect.y + 34.0,
+                        if st == SpecialTileCodex::JokerOr { Color::from_rgba(255, 226, 128, 255) } else { WHITE },
+                        DrawTextureParams {
+                            dest_size: Some(vec2(48.0, 48.0)),
+                            ..Default::default()
+                        },
+                    );
+                }
+                let ty = if matches!(st, SpecialTileCodex::JokerUniversel | SpecialTileCodex::JokerOr | SpecialTileCodex::JokerJade) {
+                    rect.y + 102.0
+                } else {
+                    rect.y + 62.0
+                };
+                draw_centered_wrapped_text(st.title(), rect.x + rect.w * 0.5, ty, rect.w - 20.0, 19.0, 22.0, Color::from_rgba(255, 238, 192, 255));
+                draw_centered_wrapped_text(st.description(), rect.x + rect.w * 0.5, ty + 28.0, rect.w - 26.0, 14.0, 18.0, Color::from_rgba(214, 232, 220, 235));
+                if hov && is_mouse_button_pressed(MouseButton::Left) {
+                    *selected_detail = Some(CollectionItem::SpecialTile(st));
+                }
+            }
+        }
+        CollectionTab::Bosses => {
+            let cols = 3usize;
+            let rows = 2usize;
+            let gap = 14.0;
+            let cw = (inner_w - gap * (cols - 1) as f32) / cols as f32;
+            let ch = ((content_h - 16.0 - gap) / rows as f32).clamp(140.0, 200.0);
+            for (i, &(id, name, role, desc)) in bosses.iter().enumerate() {
+                let r = i / cols;
+                let c = i % cols;
+                let rect = Rect::new(inner_x + c as f32 * (cw + gap), content_top + 8.0 + r as f32 * (ch + gap), cw, ch);
+                let seen = meta.has_boss(id);
+                let hov = !detail_open && rect.contains(Vec2::new(mx, my));
+                draw_rectangle(
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    rect.h,
+                    if seen { Color::from_rgba(48, 24, 24, 248) } else { Color::from_rgba(24, 28, 26, 230) },
+                );
+                draw_rectangle(rect.x, rect.y, rect.w, 8.0, if seen { Color::from_rgba(208, 62, 52, 255) } else { Color::from_rgba(76, 80, 78, 255) });
+                draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, if hov { 3.0 } else { 1.6 }, if hov { Color::from_rgba(255, 218, 92, 255) } else { Color::from_rgba(164, 118, 108, 190) });
+                if seen {
+                    let em_sz = 64.0;
+                    assets.draw_boss_emblem(id, Rect::new(rect.x + 14.0, rect.y + 22.0, em_sz, em_sz), WHITE);
+                    draw_text(name, rect.x + 88.0, rect.y + 42.0, 17.0, Color::from_rgba(255, 232, 186, 255));
+                    draw_text(role, rect.x + 88.0, rect.y + 64.0, 14.0, Color::from_rgba(232, 168, 152, 235));
+                    draw_wrapped_text(desc, rect.x + 14.0, rect.y + 108.0, rect.w - 28.0, 15.0, 19.0, Color::from_rgba(236, 224, 220, 235));
+                } else {
+                    draw_centered_wrapped_text("???", rect.x + rect.w * 0.5, rect.y + ch * 0.44, rect.w - 24.0, 28.0, 30.0, GRAY);
+                    draw_centered_wrapped_text("Manche 3 d'un Acte en Ascension", rect.x + rect.w * 0.5, rect.y + ch * 0.66, rect.w - 24.0, 14.0, 18.0, Color::from_rgba(168, 176, 172, 210));
+                }
+                if hov && is_mouse_button_pressed(MouseButton::Left) {
+                    *selected_detail = Some(CollectionItem::Boss(id));
+                }
+            }
+        }
+        CollectionTab::Unlocks => {
+            let cols = 2usize;
+            let rows = 5usize;
+            let gap = 10.0;
+            let cw = (inner_w - gap) * 0.5;
+            let ch = ((content_h - 10.0 - gap * (rows - 1) as f32) / rows as f32).clamp(62.0, 82.0);
+            for (i, &cond) in UnlockCondition::all().iter().enumerate() {
+                let r = i / cols;
+                let c = i % cols;
+                let rect = Rect::new(inner_x + c as f32 * (cw + gap), content_top + 4.0 + r as f32 * (ch + gap), cw, ch);
+                let done = cond.is_unlocked(meta);
+                draw_rectangle(
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    rect.h,
+                    if done { Color::from_rgba(26, 62, 42, 245) } else { Color::from_rgba(28, 34, 34, 236) },
+                );
+                draw_rectangle(
+                    rect.x,
+                    rect.y,
+                    8.0,
+                    rect.h,
+                    if done { Color::from_rgba(88, 228, 138, 255) } else { Color::from_rgba(218, 142, 72, 255) },
+                );
+                draw_rectangle_lines(
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    rect.h,
+                    1.5,
+                    if done { Color::from_rgba(116, 232, 152, 220) } else { Color::from_rgba(136, 138, 128, 180) },
+                );
+                draw_text(cond.title(), rect.x + 18.0, rect.y + 24.0, 17.0, if done { Color::from_rgba(182, 255, 202, 255) } else { Color::from_rgba(255, 226, 142, 255) });
+                let p_txt = cond.progress_text(meta);
+                let pd = measure_text(&p_txt, None, 15, 1.0);
+                draw_text(&p_txt, rect.x + rect.w - pd.width - 14.0, rect.y + 24.0, 15.0, if done { Color::from_rgba(118, 248, 158, 255) } else { Color::from_rgba(248, 194, 118, 255) });
+                draw_text(cond.requirement_text(), rect.x + 18.0, rect.y + 44.0, 13.0, Color::from_rgba(218, 230, 222, 230));
+                draw_text(&format!("Unlock : {}", cond.reward_text()), rect.x + 18.0, rect.y + 62.0, 13.0, Color::from_rgba(176, 228, 252, 235));
+            }
+        }
+    }
+
+    let close_btn = Button::new(
+        Rect::new(px + (pw - 220.0) * 0.5, py + ph - 58.0, 220.0, 44.0),
+        "Fermer",
+        Color::from_rgba(124, 58, 48, 255),
+    );
+    let mut should_close = !detail_open && (close_btn.draw_and_check() || is_key_pressed(KeyCode::Escape));
+    if detail_open {
+        let _ = close_btn.draw_and_check();
+    }
+
+    // Centered detail pop-up when an item is clicked
+    if let Some(item) = *selected_detail {
+        draw_rectangle(0.0, 0.0, sw, sh, Color::from_rgba(2, 6, 4, 178));
+        let dw = (sw * 0.54).clamp(480.0, 640.0);
+        let dh = 336.0;
+        let dx = (sw - dw) * 0.5;
+        let dy = (sh - dh) * 0.5;
+
+        let (title, subtitle, body, extra_line, tip, accent) = match item {
+            CollectionItem::Talisman(t) => {
+                let sub = format!("{} - {}  |  Talisman (Niv. 1 a 3)", t.rarity().label(), t.category().label());
+                if !t.is_unlocked(meta) {
+                    let req = t.unlock_condition().map_or("", |c| c.requirement_text());
+                    let prog = t.unlock_condition().map_or_else(String::new, |c| c.progress_text(meta));
+                    (
+                        t.title().to_string(),
+                        format!("{sub}  [VERROUILLE]"),
+                        format!("Condition : {req}"),
+                        format!("Progression actuelle : {prog}"),
+                        t.scaling_summary().to_string(),
+                        Color::from_rgba(182, 86, 72, 255),
+                    )
+                } else if meta.seen_talismans.contains(&t) {
+                    (
+                        t.title().to_string(),
+                        sub,
+                        t.description().to_string(),
+                        t.scaling_summary().to_string(),
+                        t.detailed_tip().to_string(),
+                        t.rarity().color(),
+                    )
+                } else {
+                    (
+                        "???".to_string(),
+                        format!("{sub}  (Debloque !)"),
+                        "Apparait maintenant dans la Boutique du Mode Ascension.".to_string(),
+                        t.scaling_summary().to_string(),
+                        "Enchainez les manches en Ascension pour le decouvrir.".to_string(),
+                        t.rarity().color(),
+                    )
+                }
+            }
+            CollectionItem::Seal(s) => {
+                let sub = format!("Sceau de Regle - {}", s.rarity().label());
+                if !s.is_unlocked(meta) {
+                    let req = s.unlock_condition().map_or("", |c| c.requirement_text());
+                    let prog = s.unlock_condition().map_or_else(String::new, |c| c.progress_text(meta));
+                    (
+                        s.title().to_string(),
+                        format!("{sub}  [VERROUILLE]"),
+                        format!("Condition : {req}"),
+                        format!("Progression actuelle : {prog}"),
+                        "Modifie profondement les regles du plateau !".to_string(),
+                        Color::from_rgba(182, 86, 72, 255),
+                    )
+                } else if meta.seen_seals.contains(&s) {
+                    (
+                        s.title().to_string(),
+                        sub,
+                        s.description().to_string(),
+                        "Max 2 Sceaux actifs simultanement en Ascension.".to_string(),
+                        s.detailed_tip().to_string(),
+                        s.accent(),
+                    )
+                } else {
+                    (
+                        "???".to_string(),
+                        format!("{sub}  (Debloque !)"),
+                        "Disponible a la Boutique du Mode Ascension (rare).".to_string(),
+                        "Modifie profondement les regles du plateau !".to_string(),
+                        "".to_string(),
+                        s.accent(),
+                    )
+                }
+            }
+            CollectionItem::SpecialTile(st) => (
+                st.title().to_string(),
+                format!("Tuile Speciale - {}", st.rarity().label()),
+                st.description().to_string(),
+                format!("Badge Codex : {}", st.short_tag()),
+                st.detailed_tip().to_string(),
+                st.accent(),
+            ),
+            CollectionItem::Boss(id) => {
+                let b = bosses.iter().find(|x| x.0 == id).copied().unwrap_or(bosses[0]);
+                if meta.has_boss(id) {
+                    (
+                        b.1.to_string(),
+                        format!("{}  |  Boss d'Acte (Manche 3/3)", b.2),
+                        b.3.to_string(),
+                        "Chaque Boss apparait avec son portrait et sa barre de PV.".to_string(),
+                        "Preparez votre Sac et vos Talismans en Boutique avant de l'affronter !".to_string(),
+                        Color::from_rgba(208, 62, 52, 255),
+                    )
+                } else {
+                    (
+                        "???".to_string(),
+                        "Boss non rencontre".to_string(),
+                        "Atteignez la Manche 3 d'un Acte en Mode Ascension pour le decouvrir.".to_string(),
+                        "Son nom est annonce des la Boutique precedente.".to_string(),
+                        "".to_string(),
+                        Color::from_rgba(92, 98, 94, 255),
+                    )
+                }
+            }
+        };
+
+        draw_rectangle(dx, dy, dw, dh, Color::from_rgba(16, 34, 26, 255));
+        draw_rectangle(dx, dy, dw, 10.0, accent);
+        draw_rectangle_lines(dx, dy, dw, dh, 3.0, Color::from_rgba(244, 208, 96, 255));
+
+        draw_centered_wrapped_text(&title, dx + dw * 0.5, dy + 46.0, dw - 80.0, 26.0, 30.0, Color::from_rgba(255, 228, 122, 255));
+        draw_centered_wrapped_text(&subtitle, dx + dw * 0.5, dy + 78.0, dw - 56.0, 16.0, 20.0, Color::from_rgba(194, 214, 202, 225));
+        let y1 = draw_centered_wrapped_text(&body, dx + dw * 0.5, dy + 122.0, dw - 56.0, 19.0, 23.0, WHITE);
+        let y2 = if !extra_line.is_empty() {
+            draw_centered_wrapped_text(&extra_line, dx + dw * 0.5, y1 + 14.0, dw - 56.0, 16.0, 20.0, Color::from_rgba(255, 214, 106, 245))
+        } else {
+            y1
+        };
+        if !tip.is_empty() {
+            draw_centered_wrapped_text(&tip, dx + dw * 0.5, y2 + 16.0, dw - 56.0, 15.0, 20.0, Color::from_rgba(168, 226, 198, 235));
+        }
+
+        match item {
+            CollectionItem::Boss(id) if meta.has_boss(id) => {
+                assets.draw_boss_emblem(id, Rect::new(dx + 20.0, dy + 22.0, 56.0, 56.0), WHITE);
+            }
+            CollectionItem::Talisman(t) if meta.seen_talismans.contains(&t) && t.is_unlocked(meta) => {
+                draw_power_tile_25d(
+                    assets,
+                    Rect::new(dx + 20.0, dy + 20.0, 62.0, 82.0),
+                    t.rarity().color(),
+                    false,
+                    t.index(),
+                    1,
+                    &t.effect_badge(1),
+                    0.0,
+                    false,
+                    false,
+                );
+            }
+            CollectionItem::Seal(s) if meta.seen_seals.contains(&s) && s.is_unlocked(meta) => {
+                draw_power_tile_25d(
+                    assets,
+                    Rect::new(dx + 20.0, dy + 20.0, 62.0, 82.0),
+                    s.rarity().color(),
+                    true,
+                    s.index(),
+                    1,
+                    s.effect_badge(),
+                    0.0,
+                    false,
+                    false,
+                );
+            }
+            _ => {}
+        }
+
+        let ok_btn = Button::new(
+            Rect::new(dx + (dw - 180.0) * 0.5, dy + dh - 58.0, 180.0, 42.0),
+            "OK",
+            Color::from_rgba(44, 108, 76, 255),
+        );
+        if ok_btn.draw_and_check() || is_key_pressed(KeyCode::Escape) {
+            *selected_detail = None;
+            should_close = false;
+        }
+    }
+
+    should_close
+}

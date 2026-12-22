@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#113625" />
+  <title>Mahjatro</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+  <style>
+    html, body, canvas {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #113625;
+      touch-action: none;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="glcanvas" tabindex="1"></canvas>
+  <script src="./mq_js_bundle.js"></script>
+  <script>
+    miniquad_add_plugin({
+      name: "mahjatro_storage",
+      version: 1,
+      register_plugin: function (importObject) {
+        importObject.env.mahjatro_save = function (ptr, len) {
+          try {
+            const bytes = new Uint8Array(wasm_memory.buffer, ptr, len);
+            const text = new TextDecoder("utf-8").decode(bytes);
+            localStorage.setItem("mahjatro_save_v1", text);
+          } catch (e) {
+            console.warn("Mahjatro save error:", e);
+          }
+        };
+        importObject.env.mahjatro_load = function (ptr, max_len) {
+          try {
+            const text = localStorage.getItem("mahjatro_save_v1");
+            if (!text) return 0;
+            const bytes = new TextEncoder().encode(text);
+            const n = Math.min(bytes.length, max_len);
+            new Uint8Array(wasm_memory.buffer, ptr, n).set(bytes.subarray(0, n));
+            return n;
+          } catch (e) {
+            console.warn("Mahjatro load error:", e);
+            return 0;
+          }
+        };
+      }
+    });
+    load("./target/wasm32-unknown-unknown/release/mahjatro.wasm");
+    if ("serviceWorker" in navigator) {
+      window.addEventListener("load", () => {
+        navigator.serviceWorker.register("./sw.js").catch(() => {});
+      });
+    }
+  </script>
+</body>
+</html>

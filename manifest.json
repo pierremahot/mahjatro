@@ -1,0 +1,18 @@
+{
+  "name": "Mahjatro",
+  "short_name": "Mahjatro",
+  "description": "Mahjong Solitaire 2.5D avec Mode Classique et Mode Ascension",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "landscape",
+  "background_color": "#113625",
+  "theme_color": "#113625",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
