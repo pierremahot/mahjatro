@@ -2395,6 +2395,11 @@ pub enum ShopOffer {
         add_base: i32,
         add_mult: i32,
     },
+    DigitBoost {
+        digit: u8,
+        add_base: i32,
+        add_mult: i32,
+    },
     /// `(kind, target_level)` where `target_level` is `1` (new) or `2`/`3` (upgrade owned card).
     Talisman(TalismanKind, u8),
     RuleSeal(RuleSealKind),
@@ -2406,6 +2411,154 @@ pub enum ShopOffer {
         remove: Suit,
         focus: Suit,
     },
+    SwitchDigit {
+        remove: u8,
+        focus: u8,
+    },
+    PurgeDigit {
+        digit: u8,
+    },
+}
+
+/// Returns a clean, instantly recognizable tile representing a `Suit` for schema icons.
+pub fn representative_tile_for_suit(suit: Suit) -> TileKind {
+    match suit {
+        Suit::Bamboo => TileKind::Bamboo(5),
+        Suit::Circle => TileKind::Circle(1),
+        Suit::Character => TileKind::Character(8),
+        Suit::Wind => TileKind::Wind(WindDir::East),
+        Suit::Dragon => TileKind::Dragon(DragonKind::Red),
+        Suit::Season => TileKind::Season(1),
+    }
+}
+
+/// Draws a miniature 2.5D porcelain tile representing a `Suit` (or special `TileMaterial`).
+pub fn draw_mini_suit_tile(assets: &TileAssets, suit: Suit, material: TileMaterial, rect: Rect) {
+    let settings = VisualSettings::default();
+    let bevel = (rect.w * 0.08).clamp(2.0, 4.0);
+    draw_tile_25d(
+        assets,
+        &settings,
+        representative_tile_for_suit(suit),
+        material,
+        false,
+        rect,
+        bevel,
+        true,
+        false,
+        false,
+        false,
+    );
+}
+
+/// Draws a miniature 2.5D digit tile (1..=9) representing that number across all 3 numbered suits.
+pub fn draw_mini_digit_tile(
+    assets: &TileAssets,
+    digit: u8,
+    rect: Rect,
+    accent: Color,
+    dimmed: bool,
+) {
+    let sprite_w = rect.w / 0.850;
+    let sprite_h = rect.h / 0.886;
+    let bevel = (rect.w * 0.08).clamp(2.0, 4.0);
+
+    // Subtle drop shadow
+    draw_texture_ex(
+        &assets.tile_blank,
+        rect.x + bevel * 0.55,
+        rect.y + bevel * 0.70,
+        Color::new(0.02, 0.06, 0.04, 0.34),
+        DrawTextureParams {
+            dest_size: Some(vec2(sprite_w, sprite_h)),
+            ..Default::default()
+        },
+    );
+
+    let tint = if dimmed {
+        Color::from_rgba(116, 122, 118, 220)
+    } else {
+        WHITE
+    };
+    draw_texture_ex(
+        &assets.tile_blank,
+        rect.x,
+        rect.y,
+        tint,
+        DrawTextureParams {
+            dest_size: Some(vec2(sprite_w, sprite_h)),
+            ..Default::default()
+        },
+    );
+
+    // Top tri-suit dot strip (Bamboo green, Circle blue, Character red)
+    let dot_r = (rect.w * 0.075).clamp(2.0, 4.0);
+    let dot_y = rect.y + rect.h * 0.16;
+    let dot_gap = rect.w * 0.22;
+    let cx = rect.x + rect.w * 0.5;
+    let dot_alpha = if dimmed { 0.35 } else { 0.95 };
+    draw_circle(cx - dot_gap, dot_y, dot_r, Color::new(0.10, 0.54, 0.26, dot_alpha));
+    draw_circle(cx, dot_y, dot_r, Color::new(0.11, 0.40, 0.80, dot_alpha));
+    draw_circle(cx + dot_gap, dot_y, dot_r, Color::new(0.78, 0.14, 0.16, dot_alpha));
+
+    // Centered bold digit
+    let txt = digit.to_string();
+    let fs = (rect.h * 0.62).clamp(16.0, 42.0);
+    let dims = measure_text(&txt, None, fs as u16, 1.0);
+    let tx = cx - dims.width * 0.5;
+    let ty = rect.y + rect.h * 0.62 + dims.height * 0.34;
+    let fg = if dimmed {
+        Color::from_rgba(74, 80, 78, 180)
+    } else {
+        Color::from_rgba(24, 32, 36, 255)
+    };
+    draw_text(&txt, tx + 1.0, ty + 1.0, fs, Color::from_rgba(255, 255, 255, if dimmed { 30 } else { 150 }));
+    draw_text(&txt, tx, ty, fs, fg);
+
+    if accent.a > 0.01 {
+        draw_rectangle_lines(rect.x - 1.0, rect.y - 1.0, rect.w + 2.0, rect.h + 2.0, 2.0, accent);
+    }
+}
+
+fn draw_schema_arrow(cx: f32, cy: f32, len: f32, col: Color) {
+    let half = len * 0.5;
+    let head = (len * 0.36).clamp(6.0, 11.0);
+    let shaft_end = cx + half - head * 0.65;
+    let thick = (len * 0.14).clamp(2.5, 4.5);
+    draw_line(cx - half, cy, shaft_end, cy, thick, col);
+    let tip = vec2(cx + half, cy);
+    let top = vec2(cx + half - head, cy - head * 0.68);
+    let bot = vec2(cx + half - head, cy + head * 0.68);
+    draw_triangle(tip, top, bot, col);
+}
+
+fn draw_red_cross_overlay(rect: Rect) {
+    let pad = (rect.w * 0.14).clamp(4.0, 8.0);
+    let x1 = rect.x + pad;
+    let y1 = rect.y + pad;
+    let x2 = rect.x + rect.w - pad;
+    let y2 = rect.y + rect.h - pad;
+    let bg = Color::from_rgba(26, 8, 8, 210);
+    let fg = Color::from_rgba(246, 72, 68, 245);
+    draw_line(x1, y1, x2, y2, 6.0, bg);
+    draw_line(x2, y1, x1, y2, 6.0, bg);
+    draw_line(x1, y1, x2, y2, 3.2, fg);
+    draw_line(x2, y1, x1, y2, 3.2, fg);
+}
+
+fn draw_schema_pill(cx: f32, cy: f32, text: &str, bg: Color, fg: Color, fs: f32) {
+    let dims = measure_text(text, None, fs as u16, 1.0);
+    let pw = dims.width + 10.0;
+    let ph = fs + 6.0;
+    draw_rectangle(cx - pw * 0.5, cy - ph * 0.5, pw, ph, bg);
+    draw_rectangle_lines(cx - pw * 0.5, cy - ph * 0.5, pw, ph, 1.5, Color::new(fg.r, fg.g, fg.b, 0.55));
+    draw_text(
+        text,
+        cx - dims.width * 0.5,
+        cy + fs * 0.34,
+        fs,
+        fg,
+    );
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2434,29 +2587,31 @@ impl ShopItem {
         let disabled = self.sold || slot_full || !can_afford;
         let clicked = hovered && !disabled && is_mouse_button_pressed(MouseButton::Left);
 
+        let is_schema_card = matches!(
+            self.offer,
+            ShopOffer::SuitBoost { .. }
+                | ShopOffer::DigitBoost { .. }
+                | ShopOffer::UpgradeBagGold
+                | ShopOffer::UpgradeBagJade
+                | ShopOffer::AddJokerPair
+                | ShopOffer::PruneBag { .. }
+                | ShopOffer::SwitchDigit { .. }
+                | ShopOffer::PurgeDigit { .. }
+        );
+
         let (title, subtitle, body, accent) = match self.offer {
-            ShopOffer::SuitBoost {
-                suit,
-                add_base,
-                add_mult,
-            } => {
-                let mut eff = String::new();
-                if add_base > 0 {
-                    eff.push_str(&format!("+{} Base", add_base));
-                }
-                if add_mult > 0 {
-                    if !eff.is_empty() {
-                        eff.push_str(" & ");
-                    }
-                    eff.push_str(&format!("+{} Mult", add_mult));
-                }
-                (
-                    format!("Maitrise: {}", suit.label()),
-                    "Amelioration".to_string(),
-                    eff,
-                    suit.color(),
-                )
-            }
+            ShopOffer::SuitBoost { suit, .. } => (
+                suit.label().to_string(),
+                "Bonus".to_string(),
+                String::new(),
+                suit.color(),
+            ),
+            ShopOffer::DigitBoost { digit, .. } => (
+                format!("Chiffre {digit}"),
+                "Bonus #".to_string(),
+                String::new(),
+                Color::from_rgba(228, 178, 56, 255),
+            ),
             ShopOffer::Talisman(t, target_lvl) => {
                 let sub = if target_lvl >= 2 {
                     format!("UPGRADE Niv.{}->{}", target_lvl - 1, target_lvl)
@@ -2492,28 +2647,40 @@ impl ShopItem {
                 sp.accent(),
             ),
             ShopOffer::UpgradeBagGold => (
-                "Tuiles d'Or".to_string(),
-                "Modif. du Sac".to_string(),
-                "2 paires deviennent OR (x2 Base, +2P)".to_string(),
+                "Or".to_string(),
+                "Sac".to_string(),
+                "2p | x2 +2P".to_string(),
                 Color::from_rgba(218, 162, 24, 255),
             ),
             ShopOffer::UpgradeBagJade => (
-                "Tuiles de Jade".to_string(),
-                "Modif. du Sac".to_string(),
-                "1 paire devient JADE (+1 Mult passif)".to_string(),
+                "Jade".to_string(),
+                "Sac".to_string(),
+                "1p | +1 Mult".to_string(),
                 Color::from_rgba(28, 162, 92, 255),
             ),
             ShopOffer::AddJokerPair => (
-                "Paire Joker (?)".to_string(),
-                "Modif. du Sac".to_string(),
-                "1 paire devient JOKER universel".to_string(),
+                "Joker".to_string(),
+                "Sac".to_string(),
+                "1p | Universel".to_string(),
                 Color::from_rgba(148, 66, 206, 255),
             ),
-            ShopOffer::PruneBag { remove, focus } => (
-                format!("Epuration -> {}", focus.label()),
-                "Modif. du Sac".to_string(),
-                format!("Remplace 2 paires {} par {}", remove.label(), focus.label()),
+            ShopOffer::PruneBag { focus, .. } => (
+                "Switch".to_string(),
+                "Famille".to_string(),
+                "2 paires".to_string(),
                 focus.color(),
+            ),
+            ShopOffer::SwitchDigit { .. } => (
+                "Switch #".to_string(),
+                "Chiffre".to_string(),
+                "3 paires".to_string(),
+                Color::from_rgba(68, 186, 224, 255),
+            ),
+            ShopOffer::PurgeDigit { digit } => (
+                "Purge #".to_string(),
+                "Chiffre".to_string(),
+                format!("Suppr. les {digit}"),
+                Color::from_rgba(214, 72, 68, 255),
             ),
         };
 
@@ -2586,140 +2753,326 @@ impl ShopItem {
         );
 
         let pad_x = if compact { 8.0 } else { 14.0 };
-        let mut sub_fs = if compact { 14.0f32 } else { 19.0f32 };
-        while sub_fs > 11.0
-            && measure_text(&subtitle, None, sub_fs as u16, 1.0).width > rect.w - pw_b - pad_x - 16.0
+        let max_sub_w = (rect.w - pw_b - pad_x - 16.0).max(24.0);
+        let mut sub_display = if compact {
+            match self.offer {
+                ShopOffer::Talisman(t, lv) => {
+                    if lv >= 2 {
+                        format!("UP {lv}")
+                    } else {
+                        t.rarity().label().to_string()
+                    }
+                }
+                ShopOffer::RuleSeal(s) => s.rarity().label().to_string(),
+                ShopOffer::Spell(_) => "Sort".to_string(),
+                _ => subtitle.clone(),
+            }
+        } else {
+            subtitle.clone()
+        };
+        let mut sub_fs = if compact { 12.0f32 } else { 19.0f32 };
+        while sub_fs > 10.0
+            && measure_text(&sub_display, None, sub_fs as u16, 1.0).width > max_sub_w
         {
             sub_fs -= 1.0;
         }
+        while !sub_display.is_empty()
+            && measure_text(&sub_display, None, sub_fs as u16, 1.0).width > max_sub_w
+        {
+            sub_display.pop();
+        }
         draw_text(
-            &subtitle,
+            &sub_display,
             rect.x + pad_x,
             rect.y + p_top + ph_b * 0.74,
             sub_fs,
             Color::from_rgba(205, 212, 198, 230),
         );
 
-        // Wrapped title & illustrated power tile preview strictly inside card width
+        // Wrapped title strictly inside card width
         let inner_w = (rect.w - pad_x * 2.0).max(60.0);
         let title_fs = if compact { 16.0 } else { 22.0 };
         let title_y = if compact { rect.y + 50.0 } else { rect.y + 68.0 };
-        draw_wrapped_text(
-            &title,
-            rect.x + pad_x,
-            title_y,
-            inner_w,
-            title_fs,
-            title_fs + 3.0,
-            if self.sold {
-                Color::from_rgba(150, 156, 150, 200)
-            } else {
-                Color::from_rgba(255, 248, 226, 255)
-            },
-        );
-
-        let (art_w, art_h, art_y) = if compact {
-            (32.0, 42.0, rect.y + rect.h * 0.34)
-        } else {
-            (46.0, 60.0, rect.y + 98.0)
-        };
-        let art_x = rect.x + (rect.w - art_w) * 0.5;
-        match self.offer {
-            ShopOffer::Talisman(t, target_lvl) => {
-                let badge = if compact {
-                    String::new()
+        if is_schema_card {
+            draw_centered_wrapped_text(
+                &title,
+                rect.x + rect.w * 0.5,
+                title_y,
+                inner_w,
+                title_fs,
+                title_fs + 2.0,
+                if self.sold {
+                    Color::from_rgba(150, 156, 150, 200)
                 } else {
-                    t.effect_badge(target_lvl)
-                };
-                draw_power_tile_25d(
-                    assets,
-                    Rect::new(art_x, art_y, art_w, art_h),
-                    t.rarity().color(),
-                    false,
-                    t.index(),
-                    target_lvl,
-                    &badge,
-                    if hovered && !disabled { 0.35 } else { 0.0 },
-                    hovered && !disabled,
-                    self.sold,
-                );
-            }
-            ShopOffer::RuleSeal(s) => {
-                draw_power_tile_25d(
-                    assets,
-                    Rect::new(art_x, art_y, art_w, art_h),
-                    s.rarity().color(),
-                    true,
-                    s.index(),
-                    1,
-                    if compact { "" } else { s.effect_badge() },
-                    if hovered && !disabled { 0.35 } else { 0.0 },
-                    hovered && !disabled,
-                    self.sold,
-                );
-            }
-            ShopOffer::Spell(sp) => {
-                draw_spell_tile_25d(
-                    assets,
-                    Rect::new(art_x, art_y, art_w, art_h),
-                    sp.rarity().color(),
-                    sp.index(),
-                    if compact { "" } else { sp.effect_badge() },
-                    if hovered && !disabled { 0.35 } else { 0.0 },
-                    hovered && !disabled,
-                    self.sold,
-                );
-            }
-            ShopOffer::AddJokerPair => {
-                let jsz = if compact { 40.0 } else { 58.0 };
-                draw_texture_ex(
-                    &assets.icon_joker,
-                    rect.x + (rect.w - jsz) * 0.5,
-                    art_y + 2.0,
-                    WHITE,
-                    DrawTextureParams {
-                        dest_size: Some(vec2(jsz, jsz)),
-                        ..Default::default()
-                    },
-                );
-            }
-            _ => {}
+                    Color::from_rgba(255, 248, 226, 255)
+                },
+            );
+        } else {
+            draw_wrapped_text(
+                &title,
+                rect.x + pad_x,
+                title_y,
+                inner_w,
+                title_fs,
+                title_fs + 3.0,
+                if self.sold {
+                    Color::from_rgba(150, 156, 150, 200)
+                } else {
+                    Color::from_rgba(255, 248, 226, 255)
+                },
+            );
         }
 
-        let has_preview = matches!(
-            self.offer,
-            ShopOffer::Talisman(_, _)
-                | ShopOffer::RuleSeal(_)
-                | ShopOffer::Spell(_)
-                | ShopOffer::AddJokerPair
-        );
-        let box_y = if has_preview {
-            rect.y + rect.h * 0.60
+        if is_schema_card {
+            let cx = rect.x + rect.w * 0.5;
+            let schema_y = rect.y + rect.h * (if compact { 0.34 } else { 0.32 });
+            let schema_h = rect.h * (if compact { 0.36 } else { 0.38 });
+            draw_rectangle(
+                rect.x + pad_x * 0.75,
+                schema_y,
+                rect.w - pad_x * 1.5,
+                schema_h,
+                Color::from_rgba(14, 24, 20, 215),
+            );
+            draw_rectangle_lines(
+                rect.x + pad_x * 0.75,
+                schema_y,
+                rect.w - pad_x * 1.5,
+                schema_h,
+                1.0,
+                Color::from_rgba(120, 152, 136, 95),
+            );
+
+            let tw = (rect.w * 0.27).clamp(26.0, 50.0);
+            let th = (tw * 1.28).min(schema_h - 14.0);
+            let tw = th / 1.28;
+            let arrow_len = (rect.w * 0.17).clamp(14.0, 30.0);
+            let gap = (rect.w * 0.04).clamp(4.0, 9.0);
+            let left_x = cx - arrow_len * 0.5 - gap - tw;
+            let right_x = cx + arrow_len * 0.5 + gap;
+            let tile_y = schema_y + (schema_h - th) * 0.5;
+            let pill_fs = if compact { 12.0 } else { 15.0 };
+            let arrow_col = Color::from_rgba(255, 214, 88, 255);
+            let neg_bg = Color::from_rgba(146, 36, 34, 245);
+            let pos_bg = Color::from_rgba(28, 128, 72, 245);
+            let neg_fg = Color::from_rgba(255, 234, 230, 255);
+            let pos_fg = Color::from_rgba(224, 255, 232, 255);
+
+            match self.offer {
+                ShopOffer::PruneBag { remove, focus } => {
+                    let lr = Rect::new(left_x, tile_y, tw, th);
+                    let rr = Rect::new(right_x, tile_y, tw, th);
+                    draw_mini_suit_tile(assets, remove, TileMaterial::Normal, lr);
+                    draw_red_cross_overlay(lr);
+                    draw_schema_pill(lr.x + lr.w * 0.5, lr.y + lr.h - 2.0, "-2", neg_bg, neg_fg, pill_fs);
+                    draw_schema_arrow(cx, tile_y + th * 0.5, arrow_len, arrow_col);
+                    draw_mini_suit_tile(assets, focus, TileMaterial::Normal, rr);
+                    draw_rectangle_lines(rr.x - 1.5, rr.y - 1.5, rr.w + 3.0, rr.h + 3.0, 2.0, Color::from_rgba(255, 214, 78, 230));
+                    draw_schema_pill(rr.x + rr.w * 0.5, rr.y + rr.h - 2.0, "+2", pos_bg, pos_fg, pill_fs);
+                }
+                ShopOffer::SwitchDigit { remove, focus } => {
+                    let lr = Rect::new(left_x, tile_y, tw, th);
+                    let rr = Rect::new(right_x, tile_y, tw, th);
+                    draw_mini_digit_tile(assets, remove, lr, Color::from_rgba(232, 72, 68, 210), false);
+                    draw_red_cross_overlay(lr);
+                    draw_schema_pill(lr.x + lr.w * 0.5, lr.y + lr.h - 2.0, "-3", neg_bg, neg_fg, pill_fs);
+                    draw_schema_arrow(cx, tile_y + th * 0.5, arrow_len, arrow_col);
+                    draw_mini_digit_tile(assets, focus, rr, Color::from_rgba(255, 214, 78, 235), false);
+                    draw_schema_pill(rr.x + rr.w * 0.5, rr.y + rr.h - 2.0, "+3", pos_bg, pos_fg, pill_fs);
+                }
+                ShopOffer::PurgeDigit { digit } => {
+                    let lr = Rect::new(left_x, tile_y, tw, th);
+                    let rr = Rect::new(right_x, tile_y, tw, th);
+                    draw_mini_digit_tile(assets, digit, lr, Color::from_rgba(232, 72, 68, 220), false);
+                    draw_red_cross_overlay(lr);
+                    draw_schema_arrow(cx, tile_y + th * 0.5, arrow_len, Color::from_rgba(246, 98, 92, 255));
+                    draw_rectangle(rr.x, rr.y, rr.w, rr.h, Color::from_rgba(24, 14, 14, 230));
+                    draw_rectangle_lines(rr.x, rr.y, rr.w, rr.h, 2.0, Color::from_rgba(214, 72, 68, 220));
+                    draw_schema_pill(rr.x + rr.w * 0.5, rr.y + rr.h * 0.5, "0x", neg_bg, neg_fg, if compact { 14.0 } else { 18.0 });
+                }
+                ShopOffer::UpgradeBagGold => {
+                    let lr = Rect::new(left_x, tile_y, tw, th);
+                    let rr = Rect::new(right_x, tile_y, tw, th);
+                    draw_mini_suit_tile(assets, Suit::Bamboo, TileMaterial::Normal, lr);
+                    draw_schema_arrow(cx, tile_y + th * 0.5, arrow_len, arrow_col);
+                    draw_mini_suit_tile(assets, Suit::Bamboo, TileMaterial::Gold, rr);
+                }
+                ShopOffer::UpgradeBagJade => {
+                    let lr = Rect::new(left_x, tile_y, tw, th);
+                    let rr = Rect::new(right_x, tile_y, tw, th);
+                    draw_mini_suit_tile(assets, Suit::Bamboo, TileMaterial::Normal, lr);
+                    draw_schema_arrow(cx, tile_y + th * 0.5, arrow_len, arrow_col);
+                    draw_mini_suit_tile(assets, Suit::Bamboo, TileMaterial::Jade, rr);
+                }
+                ShopOffer::AddJokerPair => {
+                    let lr = Rect::new(left_x, tile_y, tw, th);
+                    let rr = Rect::new(right_x, tile_y, tw, th);
+                    draw_mini_suit_tile(assets, Suit::Bamboo, TileMaterial::Normal, lr);
+                    draw_schema_arrow(cx, tile_y + th * 0.5, arrow_len, arrow_col);
+                    draw_mini_suit_tile(assets, Suit::Dragon, TileMaterial::Joker, rr);
+                }
+                ShopOffer::SuitBoost { suit, .. } => {
+                    let bw = (tw * 1.18).min((schema_h - 10.0) / 1.28);
+                    let bh = bw * 1.28;
+                    let tr = Rect::new(cx - bw * 0.5, schema_y + (schema_h - bh) * 0.5, bw, bh);
+                    draw_mini_suit_tile(assets, suit, TileMaterial::Normal, tr);
+                    draw_rectangle_lines(tr.x - 2.0, tr.y - 2.0, tr.w + 4.0, tr.h + 4.0, 2.5, suit.color());
+                }
+                ShopOffer::DigitBoost { digit, .. } => {
+                    let bw = (tw * 1.18).min((schema_h - 10.0) / 1.28);
+                    let bh = bw * 1.28;
+                    let tr = Rect::new(cx - bw * 0.5, schema_y + (schema_h - bh) * 0.5, bw, bh);
+                    draw_mini_digit_tile(assets, digit, tr, Color::from_rgba(255, 214, 82, 235), false);
+                }
+                _ => {}
+            }
+
+            // Bottom stat pills (for boosts) or concise single-line caption (for bag edits)
+            let foot_y = schema_y + schema_h + (rect.h - (schema_y - rect.y + schema_h) - if compact { 24.0 } else { 36.0 }) * 0.5;
+            match self.offer {
+                ShopOffer::SuitBoost { add_base, add_mult, .. }
+                | ShopOffer::DigitBoost { add_base, add_mult, .. } => {
+                    let sfs = if compact { 13.0 } else { 17.0 };
+                    if add_base > 0 && add_mult > 0 {
+                        let sep = rect.w * 0.24;
+                        draw_schema_pill(
+                            cx - sep,
+                            foot_y,
+                            &format!("+{add_base} B"),
+                            Color::from_rgba(24, 92, 128, 245),
+                            Color::from_rgba(182, 236, 255, 255),
+                            sfs,
+                        );
+                        draw_schema_pill(
+                            cx + sep,
+                            foot_y,
+                            &format!("+{add_mult} M"),
+                            Color::from_rgba(148, 56, 42, 245),
+                            Color::from_rgba(255, 214, 198, 255),
+                            sfs,
+                        );
+                    } else if add_base > 0 {
+                        draw_schema_pill(
+                            cx,
+                            foot_y,
+                            &format!("+{add_base} Base"),
+                            Color::from_rgba(24, 92, 128, 245),
+                            Color::from_rgba(182, 236, 255, 255),
+                            sfs,
+                        );
+                    } else if add_mult > 0 {
+                        draw_schema_pill(
+                            cx,
+                            foot_y,
+                            &format!("+{add_mult} Mult"),
+                            Color::from_rgba(148, 56, 42, 245),
+                            Color::from_rgba(255, 214, 198, 255),
+                            sfs,
+                        );
+                    }
+                }
+                _ => {
+                    let cap_fs = if compact { 14.0 } else { 18.0 };
+                    draw_centered_wrapped_text(
+                        &body,
+                        cx,
+                        foot_y + 4.0,
+                        rect.w - pad_x * 2.0,
+                        cap_fs,
+                        cap_fs + 2.0,
+                        Color::from_rgba(255, 224, 118, 255),
+                    );
+                }
+            }
         } else {
-            rect.y + rect.h * 0.44
-        };
-        let box_h = if has_preview {
-            rect.h * 0.26
-        } else {
-            rect.h * 0.36
-        };
-        draw_rectangle(
-            rect.x + pad_x * 0.75,
-            box_y,
-            rect.w - pad_x * 1.5,
-            box_h,
-            Color::from_rgba(16, 26, 22, 205),
-        );
-        let body_fs = if compact { 14.0 } else { 19.0 };
-        draw_centered_wrapped_text(
-            &body,
-            rect.x + rect.w * 0.5,
-            box_y + body_fs + 5.0,
-            rect.w - pad_x * 2.0,
-            body_fs,
-            body_fs + 3.0,
-            Color::from_rgba(255, 218, 102, 255),
-        );
+            let (art_w, art_h, art_y) = if compact {
+                (32.0, 42.0, rect.y + rect.h * 0.34)
+            } else {
+                (46.0, 60.0, rect.y + 98.0)
+            };
+            let art_x = rect.x + (rect.w - art_w) * 0.5;
+            match self.offer {
+                ShopOffer::Talisman(t, target_lvl) => {
+                    let badge = if compact {
+                        String::new()
+                    } else {
+                        t.effect_badge(target_lvl)
+                    };
+                    draw_power_tile_25d(
+                        assets,
+                        Rect::new(art_x, art_y, art_w, art_h),
+                        t.rarity().color(),
+                        false,
+                        t.index(),
+                        target_lvl,
+                        &badge,
+                        if hovered && !disabled { 0.35 } else { 0.0 },
+                        hovered && !disabled,
+                        self.sold,
+                    );
+                }
+                ShopOffer::RuleSeal(s) => {
+                    draw_power_tile_25d(
+                        assets,
+                        Rect::new(art_x, art_y, art_w, art_h),
+                        s.rarity().color(),
+                        true,
+                        s.index(),
+                        1,
+                        if compact { "" } else { s.effect_badge() },
+                        if hovered && !disabled { 0.35 } else { 0.0 },
+                        hovered && !disabled,
+                        self.sold,
+                    );
+                }
+                ShopOffer::Spell(sp) => {
+                    draw_spell_tile_25d(
+                        assets,
+                        Rect::new(art_x, art_y, art_w, art_h),
+                        sp.rarity().color(),
+                        sp.index(),
+                        if compact { "" } else { sp.effect_badge() },
+                        if hovered && !disabled { 0.35 } else { 0.0 },
+                        hovered && !disabled,
+                        self.sold,
+                    );
+                }
+                _ => {}
+            }
+
+            let box_y = rect.y + rect.h * 0.56;
+            let box_h = rect.h * 0.30;
+            draw_rectangle(
+                rect.x + pad_x * 0.75,
+                box_y,
+                rect.w - pad_x * 1.5,
+                box_h,
+                Color::from_rgba(16, 26, 22, 205),
+            );
+            let inner_bw = rect.w - pad_x * 2.0;
+            let mut body_fs = if compact { 13.5f32 } else { 19.0f32 };
+            while body_fs > 10.0 {
+                let lines = wrap_text(&body, inner_bw, body_fs);
+                let line_h = body_fs + 2.5;
+                if (lines.len() as f32) * line_h <= box_h - 8.0 {
+                    break;
+                }
+                body_fs -= 1.0;
+            }
+            let line_h = body_fs + 2.5;
+            let lines = wrap_text(&body, inner_bw, body_fs);
+            let total_text_h = (lines.len() as f32) * line_h;
+            let start_ty = box_y + ((box_h - total_text_h) * 0.5).max(4.0) + body_fs * 0.85;
+            draw_centered_wrapped_text(
+                &body,
+                rect.x + rect.w * 0.5,
+                start_ty,
+                inner_bw,
+                body_fs,
+                line_h,
+                Color::from_rgba(255, 218, 102, 255),
+            );
+        }
 
         let cta = if self.sold {
             "Vendu"
@@ -2756,6 +3109,309 @@ impl ShopItem {
 
         clicked
     }
+}
+
+pub struct BagWorkshopAction {
+    pub closed: bool,
+    pub purge_digit: Option<u8>,
+}
+
+/// Interactive "Atelier du Sac (52)" modal: visual overview of Suits & Digits `1..9`,
+/// allowing the player to click and purge any digit from their Ascension bag.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_bag_workshop_modal(
+    assets: &TileAssets,
+    coins: i32,
+    purge_cost: i32,
+    suit_counts: &[usize; 6],
+    digit_counts: &[usize; 9],
+    suit_base_bonus: &[i32; 6],
+    suit_mult_bonus: &[i32; 6],
+    digit_base_bonus: &[i32; 9],
+    digit_mult_bonus: &[i32; 9],
+    materials: (usize, usize, usize),
+    selected_digit: &mut Option<u8>,
+) -> BagWorkshopAction {
+    let sw = screen_width();
+    let sh = screen_height();
+    draw_rectangle(0.0, 0.0, sw, sh, Color::from_rgba(4, 10, 8, 200));
+
+    let pw = (sw * 0.95).min(960.0);
+    let ph = (sh * 0.92).min(620.0);
+    let px = (sw - pw) * 0.5;
+    let py = (sh - ph) * 0.5;
+    let compact_w = pw < 620.0;
+    let compact_h = ph < 440.0;
+
+    draw_rectangle(px, py, pw, ph, Color::from_rgba(18, 38, 29, 252));
+    draw_rectangle_lines(px, py, pw, ph, 3.0, Color::from_rgba(232, 194, 88, 255));
+
+    // Header
+    let title = "Atelier du Sac (52)";
+    let tfs = if compact_w || compact_h { 22.0 } else { 30.0 };
+    draw_text(
+        title,
+        px + if compact_w { 14.0 } else { 24.0 },
+        py + if compact_h { 30.0 } else { 42.0 },
+        tfs,
+        Color::from_rgba(255, 222, 108, 255),
+    );
+    let coin_txt = format!("{coins} P");
+    let cfs = if compact_w || compact_h { 18.0 } else { 22.0 };
+    let cd = measure_text(&coin_txt, None, cfs as u16, 1.0);
+    let cbx = px + pw - cd.width - if compact_w { 28.0 } else { 44.0 };
+    draw_rectangle(cbx, py + 12.0, cd.width + 20.0, if compact_h { 28.0 } else { 34.0 }, Color::from_rgba(212, 158, 24, 245));
+    draw_text(
+        &coin_txt,
+        cbx + 10.0,
+        py + if compact_h { 32.0 } else { 36.0 },
+        cfs,
+        Color::from_rgba(18, 16, 12, 255),
+    );
+
+    let (g_cnt, j_cnt, k_cnt) = materials;
+    let mat_str = format!("Or: {g_cnt}  |  Jade: {j_cnt}  |  Joker: {k_cnt}/4");
+    draw_text(
+        &mat_str,
+        px + if compact_w { 14.0 } else { 24.0 },
+        py + if compact_h { 52.0 } else { 70.0 },
+        if compact_w || compact_h { 14.0 } else { 18.0 },
+        Color::from_rgba(212, 234, 220, 238),
+    );
+
+    let inner_x = px + if compact_w { 12.0 } else { 24.0 };
+    let inner_w = pw - if compact_w { 24.0 } else { 48.0 };
+
+    // Section 1: Suits (6 mini tiles)
+    let s_lbl_y = py + if compact_h { 74.0 } else { 102.0 };
+    draw_text(
+        "Familles (paires)",
+        inner_x,
+        s_lbl_y,
+        if compact_w || compact_h { 14.0 } else { 18.0 },
+        Color::from_rgba(176, 218, 194, 235),
+    );
+    let s_cols = if compact_w { 3 } else { 6 };
+    let s_rows = 6usize.div_ceil(s_cols);
+    let s_gap = if compact_w { 6.0 } else { 10.0 };
+    let s_cw = (inner_w - s_gap * (s_cols - 1) as f32) / s_cols as f32;
+    let s_ch = if compact_h { 58.0 } else if compact_w { 76.0 } else { 112.0 };
+    let s_y0 = s_lbl_y + 8.0;
+
+    let suits = Suit::all();
+    for (i, &suit) in suits.iter().enumerate() {
+        let r = i / s_cols;
+        let c = i % s_cols;
+        let cell = Rect::new(
+            inner_x + c as f32 * (s_cw + s_gap),
+            s_y0 + r as f32 * (s_ch + 6.0),
+            s_cw,
+            s_ch,
+        );
+        draw_rectangle(cell.x, cell.y, cell.w, cell.h, Color::from_rgba(24, 46, 36, 235));
+        draw_rectangle_lines(
+            cell.x,
+            cell.y,
+            cell.w,
+            cell.h,
+            1.5,
+            Color::new(suit.color().r, suit.color().g, suit.color().b, 0.8),
+        );
+        let th = (cell.h * 0.54).clamp(28.0, 58.0);
+        let tw = th / 1.28;
+        let tx = if compact_h {
+            cell.x + 8.0
+        } else {
+            cell.x + (cell.w - tw) * 0.5
+        };
+        let ty = if compact_h {
+            cell.y + (cell.h - th) * 0.5
+        } else {
+            cell.y + 8.0
+        };
+        draw_mini_suit_tile(assets, suit, TileMaterial::Normal, Rect::new(tx, ty, tw, th));
+
+        let cnt_txt = format!("x{}", suit_counts[i]);
+        let b = suit_base_bonus[i];
+        let m = suit_mult_bonus[i];
+        if compact_h {
+            draw_text(&cnt_txt, tx + tw + 8.0, cell.y + cell.h * 0.56, 16.0, WHITE);
+        } else {
+            let fs = if compact_w { 14.0 } else { 17.0 };
+            let d = measure_text(&cnt_txt, None, fs as u16, 1.0);
+            draw_text(&cnt_txt, cell.x + (cell.w - d.width) * 0.5, ty + th + fs + 4.0, fs, WHITE);
+            if b > 0 || m > 0 {
+                let mut bm = String::new();
+                if b > 0 { bm.push_str(&format!("+{b}B")); }
+                if m > 0 {
+                    if !bm.is_empty() { bm.push(' '); }
+                    bm.push_str(&format!("+{m}M"));
+                }
+                draw_schema_pill(
+                    cell.x + cell.w * 0.5,
+                    cell.y + cell.h - 12.0,
+                    &bm,
+                    Color::from_rgba(24, 92, 128, 240),
+                    Color::from_rgba(216, 244, 255, 255),
+                    if compact_w { 11.0 } else { 12.0 },
+                );
+            }
+        }
+    }
+
+    // Section 2: Digits 1..=9 (clickable!)
+    let d_lbl_y = s_y0 + s_rows as f32 * (s_ch + 6.0) + if compact_h { 18.0 } else { 28.0 };
+    draw_text(
+        "Chiffres 1-9 (cliquer pour supprimer)",
+        inner_x,
+        d_lbl_y,
+        if compact_w || compact_h { 14.0 } else { 18.0 },
+        Color::from_rgba(255, 214, 108, 245),
+    );
+    let d_cols = if compact_w { 5 } else { 9 };
+    let d_gap = if compact_w { 6.0 } else { 8.0 };
+    let d_cw = (inner_w - d_gap * (d_cols - 1) as f32) / d_cols as f32;
+    let d_ch = if compact_h { 74.0 } else if compact_w { 88.0 } else { 134.0 };
+    let d_y0 = d_lbl_y + 10.0;
+    let (mx, my) = mouse_position();
+
+    for idx in 0..9usize {
+        let d = (idx + 1) as u8;
+        let cnt = digit_counts[idx];
+        let r = idx / d_cols;
+        let c = idx % d_cols;
+        let in_row = (9 - r * d_cols).min(d_cols);
+        let row_x_off = (inner_w - (in_row as f32 * d_cw + (in_row - 1) as f32 * d_gap)) * 0.5;
+        let cell = Rect::new(
+            inner_x + row_x_off + c as f32 * (d_cw + d_gap),
+            d_y0 + r as f32 * (d_ch + 8.0),
+            d_cw,
+            d_ch,
+        );
+        let is_sel = *selected_digit == Some(d);
+        let hovered = cell.contains(Vec2::new(mx, my)) && cnt > 0;
+        if hovered && is_mouse_button_pressed(MouseButton::Left) {
+            *selected_digit = if is_sel { None } else { Some(d) };
+        }
+
+        let cell_bg = if is_sel {
+            Color::from_rgba(78, 34, 34, 248)
+        } else if cnt == 0 {
+            Color::from_rgba(22, 28, 26, 200)
+        } else if hovered {
+            Color::from_rgba(38, 66, 54, 248)
+        } else {
+            Color::from_rgba(24, 46, 36, 235)
+        };
+        let cell_border = if is_sel {
+            Color::from_rgba(255, 118, 98, 255)
+        } else if hovered {
+            Color::from_rgba(255, 214, 78, 255)
+        } else if cnt == 0 {
+            Color::from_rgba(72, 78, 76, 130)
+        } else {
+            Color::from_rgba(148, 174, 152, 185)
+        };
+        draw_rectangle(cell.x, cell.y, cell.w, cell.h, cell_bg);
+        draw_rectangle_lines(cell.x, cell.y, cell.w, cell.h, if is_sel { 2.5 } else { 1.5 }, cell_border);
+
+        let th = (cell.h * 0.56).clamp(30.0, 66.0);
+        let tw = (th / 1.28).min(cell.w - 14.0);
+        let th = tw * 1.28;
+        let tr = Rect::new(cell.x + (cell.w - tw) * 0.5, cell.y + 8.0, tw, th);
+        draw_mini_digit_tile(
+            assets,
+            d,
+            tr,
+            if is_sel { Color::from_rgba(255, 110, 96, 255) } else { Color::new(0.0, 0.0, 0.0, 0.0) },
+            cnt == 0,
+        );
+        if is_sel {
+            draw_red_cross_overlay(tr);
+        }
+
+        let cnt_txt = format!("x{cnt}");
+        let fs = if compact_w || compact_h { 14.0 } else { 18.0 };
+        let cd2 = measure_text(&cnt_txt, None, fs as u16, 1.0);
+        draw_text(
+            &cnt_txt,
+            cell.x + (cell.w - cd2.width) * 0.5,
+            tr.y + tr.h + fs + 3.0,
+            fs,
+            if cnt == 0 {
+                Color::from_rgba(130, 138, 134, 190)
+            } else {
+                Color::from_rgba(240, 248, 240, 255)
+            },
+        );
+        let db = digit_base_bonus[idx];
+        let dm = digit_mult_bonus[idx];
+        if (db > 0 || dm > 0) && !compact_h {
+            let mut bm = String::new();
+            if db > 0 { bm.push_str(&format!("+{db}B")); }
+            if dm > 0 {
+                if !bm.is_empty() { bm.push(' '); }
+                bm.push_str(&format!("+{dm}M"));
+            }
+            draw_schema_pill(
+                cell.x + cell.w * 0.5,
+                cell.y + cell.h - 12.0,
+                &bm,
+                Color::from_rgba(24, 92, 128, 240),
+                Color::from_rgba(216, 244, 255, 255),
+                11.0,
+            );
+        }
+    }
+
+    // Bottom action bar: Purge button (if a digit is selected) + Close button
+    let distinct_digits = digit_counts.iter().filter(|&&c| c > 0).count();
+    let bot_h = if compact_h { 46.0 } else { 54.0 };
+    let bot_y = py + ph - bot_h - if compact_h { 12.0 } else { 18.0 };
+    let mut purge_digit = None;
+
+    if let Some(d) = *selected_digit {
+        let cnt = digit_counts[(d - 1) as usize];
+        if cnt > 0 {
+            let can_purge = coins >= purge_cost && distinct_digits >= 2;
+            let btn_w = (pw * 0.52).clamp(190.0, 340.0);
+            let close_w = if compact_w { 104.0 } else { 160.0 };
+            let gap = 14.0;
+            let total_w = btn_w + gap + close_w;
+            let x0 = px + (pw - total_w) * 0.5;
+            let mut p_btn = Button::new(
+                Rect::new(x0, bot_y, btn_w, bot_h),
+                if distinct_digits < 2 {
+                    "Dernier chiffre !".to_string()
+                } else {
+                    format!("Suppr. les {d} ({purge_cost} P)")
+                },
+                Color::from_rgba(168, 48, 46, 255),
+            );
+            p_btn.enabled = can_purge;
+            if p_btn.draw_and_check() {
+                purge_digit = Some(d);
+            }
+            let c_btn = Button::new(
+                Rect::new(x0 + btn_w + gap, bot_y, close_w, bot_h),
+                "Fermer",
+                Color::from_rgba(88, 92, 86, 255),
+            );
+            let closed = c_btn.draw_and_check();
+            return BagWorkshopAction { closed, purge_digit };
+        } else {
+            *selected_digit = None;
+        }
+    }
+
+    let c_w = if compact_w { 160.0 } else { 220.0 };
+    let c_btn = Button::new(
+        Rect::new(px + (pw - c_w) * 0.5, bot_y, c_w, bot_h),
+        "Fermer",
+        Color::from_rgba(88, 92, 86, 255),
+    );
+    let closed = c_btn.draw_and_check();
+    BagWorkshopAction { closed, purge_digit }
 }
 
 /// Draws the top HUD bar background.

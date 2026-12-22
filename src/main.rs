@@ -17,11 +17,12 @@ use tiles::{
     TileMetrics, VisualSettings,
 };
 use ui::{
-    draw_centered_wrapped_text, draw_collection_modal, draw_info_modal, draw_settings_modal,
-    draw_tooltip, draw_top_bar_bg, draw_unlock_recap_modal, draw_wrapped_text, format_duration,
-    BossKind, Button, CollectionItem, CollectionTab, FloatingText, FlyingToken, MetaProgress,
-    Particle, RuleSealKind, ScoreEffectTier, Shockwave, ShopItem, ShopOffer, SpellKind,
-    TalismanCategory, TalismanKind, UnlockCondition, UnlockRecapItem, UnlockVisual,
+    draw_bag_workshop_modal, draw_centered_wrapped_text, draw_collection_modal, draw_info_modal,
+    draw_mini_suit_tile, draw_settings_modal, draw_tooltip, draw_top_bar_bg,
+    draw_unlock_recap_modal, draw_wrapped_text, format_duration, BossKind, Button, CollectionItem,
+    CollectionTab, FloatingText, FlyingToken, MetaProgress, Particle, RuleSealKind,
+    ScoreEffectTier, Shockwave, ShopItem, ShopOffer, SpellKind, TalismanCategory, TalismanKind,
+    UnlockCondition, UnlockRecapItem, UnlockVisual,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +67,7 @@ enum ActiveModal {
     Settings,
     Info,
     Collection,
+    BagWorkshop,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,6 +108,9 @@ struct AscensionRun {
     formula_pop: f32,
     suit_base_bonus: [i32; 6],
     suit_mult_bonus: [i32; 6],
+    digit_base_bonus: [i32; 9],
+    digit_mult_bonus: [i32; 9],
+    bag_purge_cost: i32,
     bag: TileBag,
     /// `(kind, level)` where `level` is `1..=3`.
     talismans: Vec<(TalismanKind, u8)>,
@@ -206,6 +211,9 @@ impl AscensionRun {
             formula_pop: 0.0,
             suit_base_bonus: [0; 6],
             suit_mult_bonus: [0; 6],
+            digit_base_bonus: [0; 9],
+            digit_mult_bonus: [0; 9],
+            bag_purge_cost: 4,
             bag,
             talismans: Vec::new(),
             talisman_pops: [0.0; 4],
@@ -913,6 +921,40 @@ impl AscensionRun {
             is_mult_x: false,
         });
 
+        let mut seen_digits = [false; 9];
+        for sp in &mv.specs {
+            if let Some(d) = sp.kind.number_value() {
+                if (1..=9).contains(&d) {
+                    let di = (d - 1) as usize;
+                    if !seen_digits[di] {
+                        seen_digits[di] = true;
+                        let db = self.digit_base_bonus[di];
+                        let dm = self.digit_mult_bonus[di];
+                        if db > 0 || dm > 0 {
+                            base += db as i64;
+                            mult += dm as i64;
+                            let mut parts = Vec::new();
+                            if db > 0 {
+                                parts.push(format!("+{db}B"));
+                            }
+                            if dm > 0 {
+                                parts.push(format!("+{dm}M"));
+                            }
+                            steps.push_back(ScoreTriggerStep {
+                                source: TriggerSource::Equation,
+                                label: format!("Chiffre {d}"),
+                                badge: parts.join(" "),
+                                color: col_coin,
+                                running_base: base,
+                                running_mult: mult,
+                                is_mult_x: false,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
         if active_jade_remaining > 0 {
             mult += active_jade_remaining as i64;
             steps.push_back(ScoreTriggerStep {
@@ -1464,18 +1506,35 @@ impl AscensionRun {
             .filter(|s| s.is_unlocked(meta) && !self.has_seal(*s))
             .collect();
 
-        // Slot 1: Suit Boost
-        let s1 = suits[rng.gen_range(suits.len())];
+        // Slot 1: 50% SuitBoost, 50% DigitBoost (only digits currently in the bag)
         let act_surcharge = (self.act as i32 - 1).clamp(0, 3);
-        items.push(ShopItem {
-            offer: ShopOffer::SuitBoost {
-                suit: s1,
-                add_base: 15 + (self.act as i32) * 10,
-                add_mult: if rng.gen_range(2) == 0 { 1 } else { 0 },
-            },
-            price: 4 + act_surcharge,
-            sold: false,
-        });
+        let digit_counts = self.bag.digit_pair_counts();
+        let active_digits: Vec<u8> = (1u8..=9)
+            .filter(|&d| digit_counts[(d - 1) as usize] > 0)
+            .collect();
+        if !active_digits.is_empty() && rng.gen_range(2) == 0 {
+            let d = active_digits[rng.gen_range(active_digits.len())];
+            items.push(ShopItem {
+                offer: ShopOffer::DigitBoost {
+                    digit: d,
+                    add_base: 18 + (self.act as i32) * 10,
+                    add_mult: if rng.gen_range(2) == 0 { 1 } else { 0 },
+                },
+                price: 4 + act_surcharge,
+                sold: false,
+            });
+        } else {
+            let s1 = suits[rng.gen_range(suits.len())];
+            items.push(ShopItem {
+                offer: ShopOffer::SuitBoost {
+                    suit: s1,
+                    add_base: 15 + (self.act as i32) * 10,
+                    add_mult: if rng.gen_range(2) == 0 { 1 } else { 0 },
+                },
+                price: 4 + act_surcharge,
+                sold: false,
+            });
+        }
 
         // Slot 2: Either Upgrade an owned Talisman (Lv 2/3) OR offer a rarity-weighted new unlocked Talisman
         let prefer_upgrade = !upgradable_talismans.is_empty()
@@ -1575,30 +1634,60 @@ impl AscensionRun {
             sold: false,
         });
 
-        // Slot 5: Bag mod (or extra unlocked Spell)
-        let bag_offer = match rng.gen_range(5) {
-            0 => (ShopOffer::UpgradeBagGold, 5),
-            1 => (ShopOffer::UpgradeBagJade, 5),
-            2 if can_add_joker => (ShopOffer::AddJokerPair, joker_price),
-            3 => {
-                let sp2 = spell_pool[rng.gen_range(spell_pool.len())];
-                (ShopOffer::Spell(sp2), self.spell_price_for(sp2))
+        // Slot 5: Deck/Bag visual schema modification (Suit Switch, Digit Switch, Digit Purge, Gold, Jade, Joker)
+        let suit_counts = self.bag.suit_pair_counts();
+        let make_prune_bag = |rng: &mut Rng| -> (ShopOffer, i32) {
+            let main = [Suit::Bamboo, Suit::Circle, Suit::Character];
+            let avail_rm: Vec<Suit> = main
+                .iter()
+                .copied()
+                .filter(|&s| suit_counts[Self::suit_idx(s)] > 0)
+                .collect();
+            let rm = if avail_rm.is_empty() {
+                main[rng.gen_range(main.len())]
+            } else {
+                avail_rm[rng.gen_range(avail_rm.len())]
+            };
+            let mut fc = main[rng.gen_range(main.len())];
+            while fc == rm {
+                fc = main[rng.gen_range(main.len())];
             }
-            _ => {
-                let main = [Suit::Bamboo, Suit::Circle, Suit::Character];
-                let rm = main[rng.gen_range(main.len())];
-                let mut fc = main[rng.gen_range(main.len())];
-                while fc == rm {
-                    fc = main[rng.gen_range(main.len())];
-                }
-                (
-                    ShopOffer::PruneBag {
-                        remove: rm,
-                        focus: fc,
-                    },
-                    4,
-                )
+            (
+                ShopOffer::PruneBag {
+                    remove: rm,
+                    focus: fc,
+                },
+                4,
+            )
+        };
+        let distinct_digits = self.bag.distinct_digits_remaining();
+        let roll = rng.gen_range(100);
+        let bag_offer = if roll < 30 {
+            make_prune_bag(rng)
+        } else if roll < 55 && !active_digits.is_empty() {
+            let rm_d = active_digits[rng.gen_range(active_digits.len())];
+            let mut fc_d = (1u8 + rng.gen_range(9) as u8).clamp(1, 9);
+            while fc_d == rm_d {
+                fc_d = (1u8 + rng.gen_range(9) as u8).clamp(1, 9);
             }
+            (
+                ShopOffer::SwitchDigit {
+                    remove: rm_d,
+                    focus: fc_d,
+                },
+                4,
+            )
+        } else if roll < 70 && distinct_digits >= 2 {
+            let d = active_digits[rng.gen_range(active_digits.len())];
+            (ShopOffer::PurgeDigit { digit: d }, 5)
+        } else if roll < 82 {
+            (ShopOffer::UpgradeBagGold, 5)
+        } else if roll < 92 {
+            (ShopOffer::UpgradeBagJade, 5)
+        } else if can_add_joker {
+            (ShopOffer::AddJokerPair, joker_price)
+        } else {
+            make_prune_bag(rng)
         };
         items.push(ShopItem {
             offer: bag_offer.0,
@@ -1644,6 +1733,17 @@ impl AscensionRun {
                 self.suit_base_bonus[idx] += add_base;
                 self.suit_mult_bonus[idx] += add_mult;
             }
+            ShopOffer::DigitBoost {
+                digit,
+                add_base,
+                add_mult,
+            } => {
+                if (1..=9).contains(&digit) {
+                    let idx = (digit - 1) as usize;
+                    self.digit_base_bonus[idx] += add_base;
+                    self.digit_mult_bonus[idx] += add_mult;
+                }
+            }
             ShopOffer::Talisman(t, target_lvl) => {
                 if let Some(pos) = self.talismans.iter().position(|&(k, _)| k == t) {
                     self.talismans[pos].1 = target_lvl.clamp(1, 3);
@@ -1672,6 +1772,12 @@ impl AscensionRun {
             }
             ShopOffer::PruneBag { remove, focus } => {
                 self.bag.prune_and_focus(remove, focus, 2, rng);
+            }
+            ShopOffer::SwitchDigit { remove, focus } => {
+                self.bag.replace_digit(remove, Some(focus), 3, rng);
+            }
+            ShopOffer::PurgeDigit { digit } => {
+                self.bag.replace_digit(digit, None, usize::MAX, rng);
             }
         }
         true
@@ -2623,26 +2729,34 @@ fn draw_power_tray(
 
     // Subtle ordering caption (shortened automatically when tile size is compact)
     let compact_tray = tile_w < 46.0;
-    let cap = if silenced_count > 0 {
-        format!("{silenced_count} slot(s) GAUCHE bloques -> reordonnez !")
-    } else if compact_tray {
-        if allow_sell { "Talismans | Sceaux".to_string() } else { "Ordre G->D".to_string() }
-    } else if allow_sell {
-        "Glissez pour reordonner (G->D) | Vendez ici".to_string()
+    let cap_y = start_y - if compact_tray { 5.0 } else { 7.0 };
+    let cap_fs = if compact_tray { 12.0 } else { 15.0 };
+    let cap_col = if silenced_count > 0 {
+        Color::from_rgba(255, 118, 108, 240)
     } else {
-        "Ordre gauche -> droite (glisser pour reordonner)".to_string()
+        Color::from_rgba(196, 224, 206, 225)
     };
-    draw_text(
-        &cap,
-        start_x,
-        start_y - if compact_tray { 5.0 } else { 7.0 },
-        if compact_tray { 12.0 } else { 15.0 },
-        if silenced_count > 0 {
-            Color::from_rgba(255, 118, 108, 240)
+    if compact_tray && allow_sell && silenced_count == 0 {
+        draw_text("Talismans", start_x, cap_y, cap_fs, cap_col);
+        draw_text(
+            "Sceaux",
+            start_x + 4.0 * (tile_w + gap) + 10.0,
+            cap_y,
+            cap_fs,
+            cap_col,
+        );
+    } else {
+        let cap = if silenced_count > 0 {
+            format!("{silenced_count} slot(s) GAUCHE bloques -> reordonnez !")
+        } else if compact_tray {
+            "Ordre G->D".to_string()
+        } else if allow_sell {
+            "Glissez pour reordonner (G->D) | Vendez ici".to_string()
         } else {
-            Color::from_rgba(196, 224, 206, 225)
-        },
-    );
+            "Ordre gauche -> droite (glisser pour reordonner)".to_string()
+        };
+        draw_text(&cap, start_x, cap_y, cap_fs, cap_col);
+    }
 
     // 4 Talisman slots
     let mut sell_talisman_idx: Option<usize> = None;
@@ -3164,7 +3278,7 @@ impl LayoutProfile {
     }
 }
 
-const APP_VERSION: &str = "v18";
+const APP_VERSION: &str = "v19";
 
 /// Draws a subtle version watermark along the bottom edge of every screen.
 fn draw_version_watermark(sw: f32, sh: f32, state: GameState, layout: LayoutProfile) {
@@ -3220,6 +3334,7 @@ async fn main() {
     let mut state = GameState::Menu;
     let mut modal = ActiveModal::None;
     let mut selected_info_suit: Option<Suit> = None;
+    let mut selected_workshop_digit: Option<u8> = None;
     let mut selected_collection_item: Option<CollectionItem> = None;
     let mut collection_tab = CollectionTab::Talismans;
     let mut collection_page: usize = 0;
@@ -5542,10 +5657,19 @@ async fn main() {
                         );
                     }
 
+                    if let Some(s) = ascension.last_suit {
+                        draw_mini_suit_tile(
+                            &assets,
+                            s,
+                            TileMaterial::Normal,
+                            Rect::new(466.0, 4.0, 20.0, 26.0),
+                        );
+                    }
+                    let combo_tx = if ascension.last_suit.is_some() { 494.0 } else { 466.0 };
                     draw_text(
                         &format!("Combo: x{} ({})", ascension.combo_mult, combo_suit),
-                        466.0,
-                        22.0,
+                        combo_tx,
+                        24.0,
                         21.0,
                         Color::new(
                             combo_col.r.max(0.48),
@@ -6936,19 +7060,35 @@ async fn main() {
 
                 let (g_cnt, j_cnt, k_cnt) = ascension.bag.material_counts();
                 let (tray_y, tray_tw, tray_th, tray_gap, cards_top) = if portrait_sh {
-                    // Compact boss line + stacked owned Power Tray + owned Spells Tray
+                    // Compact boss line + clickable Sac button + stacked owned Power Tray & Spells Tray
                     assets.draw_boss_emblem(
                         MetaProgress::boss_id(ascension.upcoming_boss),
                         Rect::new(12.0, top_h + 6.0, 32.0, 32.0),
                         WHITE,
                     );
+                    let boss_lbl = format!("Boss A{}: {}", ascension.act, ascension.upcoming_boss.persona_name());
+                    let max_lbl_w = (sw - 140.0).max(120.0);
+                    let mut bl_fs = 14.0f32;
+                    while bl_fs > 11.0 && measure_text(&boss_lbl, None, bl_fs as u16, 1.0).width > max_lbl_w {
+                        bl_fs -= 1.0;
+                    }
                     draw_text(
-                        &format!("Boss A{}: {} | Sac: {} Or/{} Jade/{} Jk", ascension.act, ascension.upcoming_boss.persona_name(), g_cnt, j_cnt, k_cnt),
+                        &boss_lbl,
                         50.0,
-                        top_h + 28.0,
-                        14.0,
+                        top_h + 27.0,
+                        bl_fs,
                         Color::from_rgba(255, 198, 174, 245),
                     );
+                    let b_sac = Button::new(
+                        Rect::new(sw - 78.0, top_h + 6.0, 66.0, 30.0),
+                        "Sac",
+                        Color::from_rgba(32, 98, 72, 255),
+                    );
+                    if b_sac.draw_and_check() && !input_blocked {
+                        sounds.play_ui_click();
+                        selected_workshop_digit = None;
+                        modal = ActiveModal::BagWorkshop;
+                    }
                     (top_h + 56.0, 38.0, 48.0, 4.0, top_h + 152.0)
                 } else if compact_sh {
                     assets.draw_boss_emblem(
@@ -6963,17 +7103,28 @@ async fn main() {
                         14.0,
                         Color::from_rgba(255, 184, 162, 245),
                     );
-                    draw_text(
-                        &format!("Sac: {} Or | {} Jade | {}/4 Jk", g_cnt, j_cnt, k_cnt),
-                        54.0,
-                        top_h + 44.0,
-                        14.0,
-                        Color::from_rgba(218, 236, 222, 245),
+                    let b_sac = Button::new(
+                        Rect::new(54.0, top_h + 31.0, 224.0, 26.0),
+                        format!("Sac: {}Or {}Jd {}Jk", g_cnt, j_cnt, k_cnt),
+                        Color::from_rgba(32, 98, 72, 255),
                     );
+                    if b_sac.draw_and_check() && !input_blocked {
+                        sounds.play_ui_click();
+                        selected_workshop_digit = None;
+                        modal = ActiveModal::BagWorkshop;
+                    }
                     (top_h + 18.0, 36.0, 44.0, 4.0, top_h + 94.0)
                 } else {
-                    let bag_str = format!("Sac (52) : {} Or | {} Jade | {}/4 Joker", g_cnt, j_cnt, k_cnt);
-                    draw_text(&bag_str, 80.0, top_h + 32.0, 20.0, Color::from_rgba(218, 236, 222, 245));
+                    let b_sac = Button::new(
+                        Rect::new(80.0, top_h + 12.0, 300.0, 32.0),
+                        format!("Sac (52) : {}Or | {}Jd | {}/4 Jk", g_cnt, j_cnt, k_cnt),
+                        Color::from_rgba(32, 98, 72, 255),
+                    );
+                    if b_sac.draw_and_check() && !input_blocked {
+                        sounds.play_ui_click();
+                        selected_workshop_digit = None;
+                        modal = ActiveModal::BagWorkshop;
+                    }
                     let boss_preview = format!(
                         "Boss (Acte {}) : {} ({})",
                         ascension.act,
@@ -6988,7 +7139,7 @@ async fn main() {
                     draw_wrapped_text(
                         &boss_preview,
                         80.0,
-                        top_h + 56.0,
+                        top_h + 62.0,
                         (sw - 640.0).clamp(320.0, 560.0),
                         17.0,
                         21.0,
@@ -7284,6 +7435,41 @@ async fn main() {
                     modal = ActiveModal::None;
                 }
             }
+            ActiveModal::BagWorkshop => {
+                let s_counts = ascension.bag.suit_pair_counts();
+                let d_counts = ascension.bag.digit_pair_counts();
+                let mats = ascension.bag.material_counts();
+                let w_act = draw_bag_workshop_modal(
+                    &assets,
+                    ascension.coins,
+                    ascension.bag_purge_cost,
+                    &s_counts,
+                    &d_counts,
+                    &ascension.suit_base_bonus,
+                    &ascension.suit_mult_bonus,
+                    &ascension.digit_base_bonus,
+                    &ascension.digit_mult_bonus,
+                    mats,
+                    &mut selected_workshop_digit,
+                );
+                if let Some(d) = w_act.purge_digit {
+                    if ascension.coins >= ascension.bag_purge_cost
+                        && ascension.bag.distinct_digits_remaining() >= 2
+                    {
+                        ascension.coins -= ascension.bag_purge_cost;
+                        ascension.bag_purge_cost = (ascension.bag_purge_cost + 1).min(10);
+                        ascension.bag.replace_digit(d, None, usize::MAX, &mut ui_rng);
+                        selected_workshop_digit = None;
+                        sounds.play_shop_buy();
+                        save::save_state(&settings, sounds.enabled, &meta);
+                    }
+                }
+                if w_act.closed {
+                    sounds.play_ui_click();
+                    selected_workshop_digit = None;
+                    modal = ActiveModal::None;
+                }
+            }
         }
 
         draw_score_climax(&mut score_climax, sw, sh, dt);
@@ -7344,6 +7530,8 @@ async fn main() {
 #[cfg(test)]
 mod balance_tests {
     use super::*;
+    use crate::board::TileSpec;
+    use crate::tiles::TileKind;
 
     #[test]
     fn ascension_targets_strictly_increase() {
@@ -7381,5 +7569,71 @@ mod balance_tests {
             ScoreEffectTier::for_score(5_000, &meta),
             Some(ScoreEffectTier::TonnerreJade)
         );
+    }
+
+    #[test]
+    fn digit_boost_and_purge_purchase_work() {
+        let mut rng = Rng::new(77019);
+        let meta = MetaProgress::default();
+        let mut run = AscensionRun::new(AscensionStarter::Equilibre, &mut rng, &meta);
+        run.coins = 20;
+
+        let mv = RemovedMove {
+            specs: vec![
+                TileSpec::normal(TileKind::Bamboo(5)),
+                TileSpec::normal(TileKind::Bamboo(5)),
+            ],
+            positions: vec![
+                board::TilePos { x: 0, y: 0, z: 0 },
+                board::TilePos { x: 2, y: 0, z: 0 },
+            ],
+            is_triplet: false,
+        };
+        let base_score = run.score_move(&mv, 0, 0, 0, &meta).2;
+
+        run.score = 0;
+        run.last_suit = None;
+        run.combo_mult = 1;
+        run.shop_items = vec![
+            ShopItem {
+                offer: ShopOffer::DigitBoost {
+                    digit: 5,
+                    add_base: 20,
+                    add_mult: 1,
+                },
+                price: 4,
+                sold: false,
+            },
+            ShopItem {
+                offer: ShopOffer::PurgeDigit { digit: 2 },
+                price: 5,
+                sold: false,
+            },
+            ShopItem {
+                offer: ShopOffer::SwitchDigit {
+                    remove: 3,
+                    focus: 9,
+                },
+                price: 4,
+                sold: false,
+            },
+        ];
+        assert!(run.purchase_shop_item(0, &mut rng));
+        let boosted_score = run.score_move(&mv, 0, 0, 0, &meta).2;
+        assert!(
+            boosted_score > base_score,
+            "digit boost should increase move score ({boosted_score} vs {base_score})"
+        );
+
+        let before_9 = run.bag.digit_pair_counts()[8];
+        assert!(run.purchase_shop_item(1, &mut rng));
+        assert_eq!(run.bag.digit_pair_counts()[1], 0);
+        assert_eq!(run.bag.pairs.len(), 26);
+
+        let before_3 = run.bag.digit_pair_counts()[2];
+        assert!(run.purchase_shop_item(2, &mut rng));
+        assert_eq!(run.bag.pairs.len(), 26);
+        assert!(run.bag.digit_pair_counts()[8] >= before_9);
+        assert!(run.bag.digit_pair_counts()[2] <= before_3);
     }
 }

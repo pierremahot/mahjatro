@@ -313,15 +313,107 @@ impl TileBag {
         }
     }
 
+    /// Returns the number of pairs per suit: `[Bamboo, Circle, Character, Wind, Dragon, Season]`.
+    pub fn suit_pair_counts(&self) -> [usize; 6] {
+        let mut counts = [0usize; 6];
+        for (a, _) in &self.pairs {
+            let idx = match a.kind.suit() {
+                Suit::Bamboo => 0,
+                Suit::Circle => 1,
+                Suit::Character => 2,
+                Suit::Wind => 3,
+                Suit::Dragon => 4,
+                Suit::Season => 5,
+            };
+            counts[idx] += 1;
+        }
+        counts
+    }
+
+    /// Returns the number of non-Joker pairs per digit `1..=9` (index `d - 1`).
+    pub fn digit_pair_counts(&self) -> [usize; 9] {
+        let mut counts = [0usize; 9];
+        for (a, _) in &self.pairs {
+            if a.material != TileMaterial::Joker {
+                if let Some(d) = a.kind.number_value() {
+                    if (1..=9).contains(&d) {
+                        counts[(d - 1) as usize] += 1;
+                    }
+                }
+            }
+        }
+        counts
+    }
+
+    /// Number of distinct digits `1..=9` still present in the bag.
+    pub fn distinct_digits_remaining(&self) -> usize {
+        self.digit_pair_counts().iter().filter(|&&c| c > 0).count()
+    }
+
+    /// Replaces up to `max_pairs` non-Joker pairs of `remove_digit` with `target_digit`
+    /// (or with random remaining digits still present in the bag if `target_digit` is `None`),
+    /// preserving each pair's suit and material (`Gold` / `Jade`).
+    pub fn replace_digit(
+        &mut self,
+        remove_digit: u8,
+        target_digit: Option<u8>,
+        max_pairs: usize,
+        rng: &mut Rng,
+    ) -> usize {
+        let mut indices: Vec<usize> = self
+            .pairs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (a, _))| {
+                if a.material != TileMaterial::Joker && a.kind.number_value() == Some(remove_digit)
+                {
+                    Some(i)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        rng.shuffle(&mut indices);
+
+        let cur_counts = self.digit_pair_counts();
+        let mut fallback_pool: Vec<u8> = (1u8..=9)
+            .filter(|&d| d != remove_digit && cur_counts[(d - 1) as usize] > 0)
+            .collect();
+        if fallback_pool.is_empty() {
+            fallback_pool = (1u8..=9).filter(|&d| d != remove_digit).collect();
+        }
+
+        let to_replace = max_pairs.min(indices.len());
+        for &idx in &indices[..to_replace] {
+            let new_d = match target_digit {
+                Some(fd) if (1..=9).contains(&fd) && fd != remove_digit => fd,
+                _ => fallback_pool[rng.gen_range(fallback_pool.len())],
+            };
+            let (mut a, mut b) = self.pairs[idx];
+            let new_kind = match a.kind.suit() {
+                Suit::Bamboo => TileKind::Bamboo(new_d),
+                Suit::Circle => TileKind::Circle(new_d),
+                Suit::Character => TileKind::Character(new_d),
+                _ => continue,
+            };
+            a.kind = new_kind;
+            b.kind = new_kind;
+            self.pairs[idx] = (a, b);
+        }
+        to_replace
+    }
+
     /// Replaces up to `count` pairs of `remove_suit` with fresh pairs of `focus_suit`.
+    /// Prefers `Normal` pairs first, then non-Joker pairs, preserving materials (`Gold` / `Jade`).
+    /// For numbered target suits, prefers digits currently present in the bag so purged digits stay out.
     pub fn prune_and_focus(
         &mut self,
         remove_suit: Suit,
         focus_suit: Suit,
         count: usize,
         rng: &mut Rng,
-    ) {
-        let mut remove_indices: Vec<usize> = self
+    ) -> usize {
+        let mut normal_indices: Vec<usize> = self
             .pairs
             .iter()
             .enumerate()
@@ -336,19 +428,64 @@ impl TileBag {
                 }
             })
             .collect();
-        rng.shuffle(&mut remove_indices);
+        let mut special_indices: Vec<usize> = self
+            .pairs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (a, b))| {
+                if a.material != TileMaterial::Joker
+                    && b.material != TileMaterial::Joker
+                    && (a.material != TileMaterial::Normal || b.material != TileMaterial::Normal)
+                    && a.kind.suit() == remove_suit
+                {
+                    Some(i)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        rng.shuffle(&mut normal_indices);
+        rng.shuffle(&mut special_indices);
+        normal_indices.extend(special_indices);
 
-        let suit_kinds = Self::kinds_for_suit(focus_suit);
-        let to_replace = count.min(remove_indices.len());
-        for &idx in &remove_indices[..to_replace] {
+        let digit_counts = self.digit_pair_counts();
+        let active_digits: Vec<u8> = (1u8..=9)
+            .filter(|&d| digit_counts[(d - 1) as usize] > 0)
+            .collect();
+        let suit_kinds: Vec<TileKind> = match focus_suit {
+            Suit::Bamboo | Suit::Circle | Suit::Character if !active_digits.is_empty() => active_digits
+                .iter()
+                .map(|&d| match focus_suit {
+                    Suit::Bamboo => TileKind::Bamboo(d),
+                    Suit::Circle => TileKind::Circle(d),
+                    _ => TileKind::Character(d),
+                })
+                .collect(),
+            _ => Self::kinds_for_suit(focus_suit),
+        };
+
+        let to_replace = count.min(normal_indices.len());
+        for &idx in &normal_indices[..to_replace] {
             let k = suit_kinds[rng.gen_range(suit_kinds.len())];
             let k2 = if focus_suit == Suit::Season {
                 suit_kinds[rng.gen_range(suit_kinds.len())]
             } else {
                 k
             };
-            self.pairs[idx] = (TileSpec::normal(k), TileSpec::normal(k2));
+            let mat_a = self.pairs[idx].0.material;
+            let mat_b = self.pairs[idx].1.material;
+            self.pairs[idx] = (
+                TileSpec {
+                    kind: k,
+                    material: mat_a,
+                },
+                TileSpec {
+                    kind: k2,
+                    material: mat_b,
+                },
+            );
         }
+        to_replace
     }
 
     fn kinds_for_suit(suit: Suit) -> Vec<TileKind> {
@@ -2649,6 +2786,45 @@ mod tests {
         assert_eq!(bag.pairs.len(), 26);
         let (g, j, k) = bag.material_counts();
         assert_eq!((g, j, k), (4, 2, 2));
+    }
+
+    #[test]
+    fn purge_digit_removes_all_and_preserves_bag_size() {
+        let mut rng = Rng::new(19019);
+        let mut bag = TileBag::new_ascension(&mut rng);
+        let counts = bag.digit_pair_counts();
+        let target_d = (1u8..=9)
+            .find(|&d| counts[(d - 1) as usize] > 0)
+            .expect("bag should contain at least one digit");
+        let removed = bag.replace_digit(target_d, None, usize::MAX, &mut rng);
+        assert_eq!(removed, counts[(target_d - 1) as usize]);
+        assert_eq!(bag.pairs.len(), 26);
+        assert_eq!(bag.digit_pair_counts()[(target_d - 1) as usize], 0);
+    }
+
+    #[test]
+    fn switch_digit_transforms_and_preserves_material() {
+        let mut rng = Rng::new(91919);
+        let mut bag = TileBag::new_ascension(&mut rng);
+        let mut chosen_digit = None;
+        for (a, b) in &mut bag.pairs {
+            if let Some(d) = a.kind.number_value() {
+                a.material = TileMaterial::Gold;
+                b.material = TileMaterial::Gold;
+                chosen_digit = Some(d);
+                break;
+            }
+        }
+        let from_d = chosen_digit.expect("at least one numbered pair");
+        let to_d = if from_d == 9 { 1 } else { 9 };
+        let before_to = bag.digit_pair_counts()[(to_d - 1) as usize];
+        let gold_before = bag.material_counts().0;
+
+        let changed = bag.replace_digit(from_d, Some(to_d), 3, &mut rng);
+        assert!(changed >= 1);
+        assert_eq!(bag.pairs.len(), 26);
+        assert_eq!(bag.digit_pair_counts()[(to_d - 1) as usize], before_to + changed);
+        assert_eq!(bag.material_counts().0, gold_before);
     }
 
     #[test]
