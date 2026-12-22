@@ -409,6 +409,7 @@ pub struct VisualSettings {
     pub digit_size: DigitSize,
     pub large_classic_board: bool,
     pub high_contrast_blocked: bool,
+    pub fast_scoring: bool,
 }
 
 impl Default for VisualSettings {
@@ -417,6 +418,7 @@ impl Default for VisualSettings {
             digit_size: DigitSize::Large,
             large_classic_board: false,
             high_contrast_blocked: false,
+            fast_scoring: false,
         }
     }
 }
@@ -1430,13 +1432,77 @@ fn draw_extended_talisman_emblem(id: usize, dest: Rect, tint: Color) {
             draw_circle(cx - s * 0.18, cy - s * 0.15, s * 0.06, tc(210, 255, 228));
             draw_circle_lines(cx - s * 0.16, cy - s * 0.10, s * 0.20, 1.6, gold);
         }
-        _ => {
-            // 29 Copiste Imperial: twin golden mirrors facing each other
+        29 => {
+            // Copiste Imperial: twin golden mirrors facing each other
             draw_ellipse(cx - s * 0.18, cy, s * 0.19, s * 0.28, 0.0, tc(134, 212, 238));
             draw_ellipse_lines(cx - s * 0.18, cy, s * 0.19, s * 0.28, 0.0, 3.0, gold);
             draw_ellipse(cx + s * 0.18, cy, s * 0.19, s * 0.28, 0.0, tc(164, 232, 248));
             draw_ellipse_lines(cx + s * 0.18, cy, s * 0.19, s * 0.28, 0.0, 3.0, gold_hi);
             draw_star(cx, cy, s * 0.13, s * 0.05, 4, 0.0, gold_hi);
+        }
+        30 => {
+            // Harmonie des Elements: 3 colored elemental orbs inside a golden triangle
+            draw_triangle_lines(
+                vec2(cx, cy - s * 0.36),
+                vec2(cx - s * 0.36, cy + s * 0.26),
+                vec2(cx + s * 0.36, cy + s * 0.26),
+                2.5,
+                gold_hi,
+            );
+            draw_circle(cx, cy - s * 0.24, s * 0.15, tc(232, 68, 72));
+            draw_circle(cx - s * 0.22, cy + s * 0.16, s * 0.15, jade);
+            draw_circle(cx + s * 0.22, cy + s * 0.16, s * 0.15, tc(68, 148, 236));
+            draw_circle(cx, cy + s * 0.04, s * 0.09, gold_hi);
+        }
+        31 => {
+            // Eclat de Cristal: faceted radiant diamond crystal prism
+            draw_triangle(
+                vec2(cx, cy - s * 0.44),
+                vec2(cx - s * 0.32, cy - s * 0.06),
+                vec2(cx, cy + s * 0.02),
+                tc(156, 244, 255),
+            );
+            draw_triangle(
+                vec2(cx, cy - s * 0.44),
+                vec2(cx + s * 0.32, cy - s * 0.06),
+                vec2(cx, cy + s * 0.02),
+                cyan,
+            );
+            draw_triangle(
+                vec2(cx - s * 0.32, cy - s * 0.06),
+                vec2(cx, cy + s * 0.42),
+                vec2(cx, cy + s * 0.02),
+                tc(56, 152, 224),
+            );
+            draw_triangle(
+                vec2(cx + s * 0.32, cy - s * 0.06),
+                vec2(cx, cy + s * 0.42),
+                vec2(cx, cy + s * 0.02),
+                indigo,
+            );
+            draw_poly_lines(cx, cy - s * 0.01, 4, s * 0.36, 0.0, 2.0, gold_hi);
+            draw_star(cx - s * 0.26, cy - s * 0.26, s * 0.11, s * 0.04, 4, 0.0, gold_hi);
+        }
+        32 => {
+            // Horloge Celeste: celestial astrolabe clock face with golden hands
+            draw_circle(cx, cy, s * 0.36, tc(24, 34, 62));
+            draw_circle_lines(cx, cy, s * 0.36, 3.0, gold);
+            draw_circle_lines(cx, cy, s * 0.26, 1.5, cyan);
+            for i in 0..8 {
+                let a = i as f32 * std::f32::consts::FRAC_PI_4;
+                draw_circle(cx + a.cos() * s * 0.31, cy + a.sin() * s * 0.31, 2.2, gold_hi);
+            }
+            draw_line(cx, cy, cx, cy - s * 0.24, 3.0, gold_hi);
+            draw_line(cx, cy, cx + s * 0.18, cy + s * 0.08, 2.6, cyan);
+            draw_circle(cx, cy, s * 0.055, gold_hi);
+        }
+        _ => {
+            // 33 Miroir Imperial: ornate octagonal golden mirror with violet-gold core star
+            draw_poly(cx, cy, 8, s * 0.38, 22.5, gold);
+            draw_poly(cx, cy, 8, s * 0.28, 22.5, tc(56, 32, 92));
+            draw_poly_lines(cx, cy, 8, s * 0.38, 22.5, 2.2, gold_hi);
+            draw_star(cx, cy, s * 0.24, s * 0.09, 8, 0.0, tc(242, 168, 255));
+            draw_star(cx, cy, s * 0.12, s * 0.05, 4, 0.78, gold_hi);
         }
     }
 }
@@ -1473,11 +1539,34 @@ fn draw_extended_seal_emblem(id: usize, dest: Rect, tint: Color) {
             draw_circle_lines(cx + r * 0.28, cy, r * 0.28, 3.2, gold);
             draw_circle(cx, cy, r * 0.12, ivory);
         }
-        _ => {
-            // 11 Sceau de la Forge: golden anvil + spark
+        11 => {
+            // Sceau de la Forge: golden anvil + spark
             draw_rectangle(cx - r * 0.46, cy + r * 0.10, r * 0.92, r * 0.20, gold);
             draw_rectangle(cx - r * 0.26, cy + r * 0.30, r * 0.52, r * 0.22, ivory);
             draw_star(cx, cy - r * 0.26, r * 0.34, r * 0.12, 4, 0.78, gold);
+        }
+        12 => {
+            // Sceau de Resonance: concentric twin golden sound-wave rings + chime
+            draw_circle_lines(cx, cy, r * 0.62, 2.4, gold);
+            draw_circle_lines(cx, cy, r * 0.40, 2.2, ivory);
+            draw_circle(cx, cy, r * 0.18, gold);
+        }
+        _ => {
+            // 13 Sceau de l'Aurore: rising golden sun rays above horizon bar
+            draw_circle(cx, cy + r * 0.04, r * 0.32, gold);
+            for i in 0..5 {
+                let a = -std::f32::consts::PI + (i as f32 + 1.0) * (std::f32::consts::PI / 6.0);
+                draw_line(
+                    cx + a.cos() * r * 0.40,
+                    cy + r * 0.04 + a.sin() * r * 0.40,
+                    cx + a.cos() * r * 0.68,
+                    cy + r * 0.04 + a.sin() * r * 0.68,
+                    2.6,
+                    ivory,
+                );
+            }
+            draw_rectangle(cx - r * 0.58, cy + r * 0.18, r * 1.16, r * 0.18, dark_red);
+            draw_line(cx - r * 0.56, cy + r * 0.18, cx + r * 0.56, cy + r * 0.18, 2.2, gold);
         }
     }
 }
@@ -1586,14 +1675,29 @@ fn draw_spell_vector_emblem(id: usize, dest: Rect, tint: Color) {
             draw_line(cx - s * 0.36, cy + s * 0.32, cx + s * 0.36, cy - s * 0.32, 5.5, gold_hi);
             draw_star(cx, cy, s * 0.18, s * 0.07, 4, 0.78, tc(255, 250, 228));
         }
-        _ => {
-            // 9 Forge Astrale: indigo-gold anvil + hammer + starry sparks
+        9 => {
+            // Forge Astrale: indigo-gold anvil + hammer + starry sparks
             draw_rectangle(cx - s * 0.34, cy + s * 0.08, s * 0.68, s * 0.18, indigo);
             draw_rectangle(cx - s * 0.20, cy + s * 0.26, s * 0.40, s * 0.14, tc(52, 48, 138));
             draw_rectangle_lines(cx - s * 0.34, cy + s * 0.08, s * 0.68, s * 0.18, 1.8, gold);
             draw_line(cx - s * 0.18, cy - s * 0.04, cx + s * 0.20, cy - s * 0.34, 4.0, tc(142, 86, 32));
             draw_rectangle(cx - s * 0.26, cy - s * 0.30, s * 0.26, s * 0.15, gold);
             draw_star(cx - s * 0.06, cy - s * 0.02, s * 0.16, s * 0.06, 5, -0.3, gold_hi);
+        }
+        10 => {
+            // Onde de Choc: twin cyan-gold shockwave rings + double sparks
+            draw_circle_lines(cx, cy, s * 0.38, 2.8, cyan);
+            draw_circle_lines(cx, cy, s * 0.22, 2.4, gold_hi);
+            draw_line(cx - s * 0.30, cy - s * 0.18, cx - s * 0.04, cy + s * 0.02, 3.0, gold);
+            draw_line(cx + s * 0.30, cy + s * 0.18, cx + s * 0.04, cy - s * 0.02, 3.0, gold);
+            draw_star(cx, cy, s * 0.15, s * 0.06, 4, 0.0, gold_hi);
+        }
+        _ => {
+            // 11 Voeu Imperial: radiant 8-point imperial star + twin golden crescents
+            draw_arc_stroke(cx, cy, s * 0.38, -2.4, -0.7, 3.2, gold);
+            draw_arc_stroke(cx, cy, s * 0.38, 0.7, 2.4, 3.2, gold);
+            draw_star(cx, cy, s * 0.32, s * 0.13, 8, 0.0, tc(255, 198, 72));
+            draw_star(cx, cy, s * 0.16, s * 0.07, 4, 0.78, tc(255, 250, 220));
         }
     }
 }

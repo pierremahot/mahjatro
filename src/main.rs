@@ -20,12 +20,13 @@ use ui::{
     draw_centered_wrapped_text, draw_collection_modal, draw_info_modal, draw_settings_modal,
     draw_tooltip, draw_top_bar_bg, draw_unlock_recap_modal, draw_wrapped_text, format_duration,
     BossKind, Button, CollectionItem, CollectionTab, FloatingText, FlyingToken, MetaProgress,
-    Particle, RuleSealKind, Shockwave, ShopItem, ShopOffer, SpellKind, TalismanCategory,
-    TalismanKind, UnlockCondition, UnlockRecapItem, UnlockVisual,
+    Particle, RuleSealKind, ScoreEffectTier, Shockwave, ShopItem, ShopOffer, SpellKind,
+    TalismanCategory, TalismanKind, UnlockCondition, UnlockRecapItem, UnlockVisual,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TriggerSource {
+    Equation,
     Talisman(usize),
     Seal(usize),
     Triplet,
@@ -34,6 +35,7 @@ enum TriggerSource {
 #[derive(Clone, Debug)]
 struct ScoreTriggerStep {
     source: TriggerSource,
+    label: String,
     badge: String,
     color: Color,
     running_base: i64,
@@ -119,17 +121,29 @@ struct AscensionRun {
     run_spells_cast: usize,
     encre_bonus_base: i64,
     fourneau_bonus_mult: i64,
+    horloge_bonus_mult: i64,
+    suits_played_mask: u8,
+    round_pairs_played: usize,
+    voeu_double_talismans: bool,
     forge_pair_counter: usize,
     trigger_queue: VecDeque<ScoreTriggerStep>,
     trigger_timer: f32,
     trigger_step_idx: usize,
     active_trigger_badges: Vec<(TriggerSource, String, Color, f32)>,
+    active_calc_label: String,
+    active_calc_badge: String,
+    active_calc_color: Color,
+    calc_banner_timer: f32,
     pending_tally_score: Option<i64>,
     pending_was_triplet: bool,
+    pending_climax_tier: Option<ScoreEffectTier>,
     cascade_streak: i32,
     boss_taunt: String,
     boss_flash: f32,
     boss_hurt_flash: f32,
+    boss_intro_timer: f32,
+    boss_phase2_triggered: bool,
+    pending_boss_phase2: bool,
     shop_items: Vec<ShopItem>,
     reroll_cost: i32,
     level_won: bool,
@@ -143,15 +157,24 @@ impl AscensionRun {
         let bag = TileBag::new_for_starter(starter, rng);
         let mut seals = Vec::new();
         let mut spells = Vec::new();
-        let mut start_coins = 4;
-        if starter == AscensionStarter::TrioOr {
-            seals.push(RuleSealKind::Trio);
-        } else if starter == AscensionStarter::Arcaniste {
-            seals.push(RuleSealKind::SceauArcane);
-            spells.push(SpellKind::ToucheOr);
-            spells.push(SpellKind::EclipseRouge);
-            start_coins = 6;
-        }
+        let start_coins = match starter {
+            AscensionStarter::Equilibre => {
+                spells.push(SpellKind::ToucheOr);
+                5
+            }
+            AscensionStarter::ForetJade | AscensionStarter::SablierVent => 5,
+            AscensionStarter::Architecte => 6,
+            AscensionStarter::TrioOr => {
+                seals.push(RuleSealKind::Trio);
+                5
+            }
+            AscensionStarter::Arcaniste => {
+                seals.push(RuleSealKind::SceauArcane);
+                spells.push(SpellKind::ToucheOr);
+                spells.push(SpellKind::TempoInfini);
+                5
+            }
+        };
         let mut run = Self {
             starter,
             act: 1,
@@ -197,17 +220,29 @@ impl AscensionRun {
             run_spells_cast: 0,
             encre_bonus_base: 0,
             fourneau_bonus_mult: 0,
+            horloge_bonus_mult: 0,
+            suits_played_mask: 0,
+            round_pairs_played: 0,
+            voeu_double_talismans: false,
             forge_pair_counter: 0,
             trigger_queue: VecDeque::new(),
             trigger_timer: 0.0,
             trigger_step_idx: 0,
             active_trigger_badges: Vec::new(),
+            active_calc_label: String::new(),
+            active_calc_badge: String::new(),
+            active_calc_color: Color::from_rgba(255, 224, 118, 255),
+            calc_banner_timer: 0.0,
             pending_tally_score: None,
             pending_was_triplet: false,
+            pending_climax_tier: None,
             cascade_streak: 0,
             boss_taunt: String::new(),
             boss_flash: 0.0,
             boss_hurt_flash: 0.0,
+            boss_intro_timer: 0.0,
+            boss_phase2_triggered: false,
+            pending_boss_phase2: false,
             shop_items: Vec::new(),
             reroll_cost: 2,
             level_won: false,
@@ -228,6 +263,8 @@ impl AscensionRun {
         ];
         if act >= 2 {
             pool.push(BossKind::OeilDeVerite);
+        }
+        if act >= 3 {
             pool.push(BossKind::SceauDuSilence);
         }
         pool
@@ -248,18 +285,18 @@ impl AscensionRun {
         match (act, round) {
             (1, 1) => 300,
             (1, 2) => 550,
-            (1, 3) => 900,
-            (2, 1) => 1_400,
-            (2, 2) => 2_100,
-            (2, 3) => 3_200,
-            (3, 1) => 5_000,
-            (3, 2) => 7_500,
-            (3, 3) => 11_500,
-            (4, 1) => 18_000,
-            (4, 2) => 28_000,
-            (4, 3) => 45_000,
+            (1, 3) => 850,
+            (2, 1) => 1_350,
+            (2, 2) => 2_000,
+            (2, 3) => 3_000,
+            (3, 1) => 4_500,
+            (3, 2) => 6_800,
+            (3, 3) => 10_000,
+            (4, 1) => 14_500,
+            (4, 2) => 22_000,
+            (4, 3) => 32_000,
             (a, r) => {
-                let base = 45_000.0 * 2.25_f64.powi((a as i32) - 4);
+                let base = 32_000.0 * 2.85_f64.powi((a as i32) - 4);
                 let mult = match r {
                     1 => 1.0,
                     2 => 1.5,
@@ -285,19 +322,28 @@ impl AscensionRun {
         self.talismans.iter().any(|&(k, _)| k == kind)
     }
 
-    fn talisman_level(&self, kind: TalismanKind) -> u8 {
-        self.talismans
-            .iter()
-            .find(|&&(k, _)| k == kind)
-            .map_or(0, |&(_, lv)| lv)
-    }
-
     fn has_seal(&self, kind: RuleSealKind) -> bool {
         self.seals.contains(&kind)
     }
 
-    fn talismans_silenced(&self) -> bool {
-        !self.boss_neutralized && matches!(self.boss, Some(BossKind::SceauDuSilence))
+    /// Returns how many leftmost Talisman slots are silenced by `SceauDuSilence` (reordering counterplay!).
+    fn silenced_talisman_count(&self) -> usize {
+        if !self.boss_neutralized && matches!(self.boss, Some(BossKind::SceauDuSilence)) {
+            self.talismans.len().div_ceil(2)
+        } else {
+            0
+        }
+    }
+
+    fn is_talisman_slot_silenced(&self, slot_idx: usize) -> bool {
+        slot_idx < self.silenced_talisman_count()
+    }
+
+    fn is_talisman_active_anywhere(&self, kind: TalismanKind) -> bool {
+        self.talismans
+            .iter()
+            .enumerate()
+            .any(|(idx, &(k, _))| k == kind && !self.is_talisman_slot_silenced(idx))
     }
 
     fn jokers_disabled(&self) -> bool {
@@ -339,9 +385,9 @@ impl AscensionRun {
 
     fn uses_speed_timer(&self) -> bool {
         self.starter == AscensionStarter::SablierVent
-            || (!self.talismans_silenced()
-                && (self.has_talisman(TalismanKind::SablierZen)
-                    || self.has_talisman(TalismanKind::EclairJade)))
+            || self.is_talisman_active_anywhere(TalismanKind::SablierZen)
+            || self.is_talisman_active_anywhere(TalismanKind::EclairJade)
+            || self.is_talisman_active_anywhere(TalismanKind::HorlogeCeleste)
     }
 
     fn pop_talisman(&mut self, kind: TalismanKind) {
@@ -361,16 +407,16 @@ impl AscensionRun {
     }
 
     fn starting_combo(&self) -> i32 {
-        if !self.talismans_silenced() {
-            match self.talisman_level(TalismanKind::SceauCombo) {
+        self.talismans
+            .iter()
+            .enumerate()
+            .find(|&(idx, &(k, _))| k == TalismanKind::SceauCombo && !self.is_talisman_slot_silenced(idx))
+            .map_or(1, |(_, &(_, lv))| match lv {
                 1 => 2,
                 2 => 3,
                 3 => 4,
                 _ => 1,
-            }
-        } else {
-            1
-        }
+            })
     }
 
     fn effective_combo_suit(&self, suit: Suit) -> Suit {
@@ -400,7 +446,7 @@ impl AscensionRun {
     }
 
     /// Immediately finishes any pending sequential trigger animation so fast clicks never drop feedback.
-    fn flush_trigger_queue(&mut self) {
+    fn flush_trigger_queue(&mut self, meta: &MetaProgress) {
         if !self.trigger_queue.is_empty() || self.pending_tally_score.is_some() {
             self.trigger_queue.clear();
             if let Some(total) = self.pending_tally_score.take() {
@@ -412,12 +458,11 @@ impl AscensionRun {
                 };
                 self.tally_start_score = self.displayed_score;
                 self.tally_elapsed = 0.0;
-                self.tally_duration = (0.38 + (total as f32 / 850.0)).clamp(0.38, 1.25);
+                self.tally_duration = (0.30 + (total as f32 / 1200.0)).clamp(0.30, 0.90);
                 self.tick_cooldown = 0.0;
                 self.tick_step = 0;
-                if total >= 400 {
-                    self.pending_big_score_fanfare = true;
-                }
+                self.pending_climax_tier = ScoreEffectTier::for_score(total, meta);
+                self.pending_big_score_fanfare = self.pending_climax_tier.is_some();
             }
         }
     }
@@ -486,7 +531,7 @@ impl AscensionRun {
                 return Some((format!("+{add_b} B"), col_base, false));
             }
             TalismanKind::BourseJade => {
-                if matches!(non_joker_suit, Suit::Bamboo | Suit::Circle) || self.combo_mult >= 4 {
+                if matches!(non_joker_suit, Suit::Dragon | Suit::Season) || self.combo_mult >= 4 {
                     let c_add = lv_u as i32;
                     self.coins += c_add;
                     *coins_gained += c_add;
@@ -663,17 +708,50 @@ impl AscensionRun {
             TalismanKind::VideZen => {
                 let empty_slots = 4usize.saturating_sub(self.talismans.len());
                 if empty_slots > 0 {
-                    let factor = [1.0f64, 1.5, 2.0, 2.5][lv_u].powi(empty_slots as i32);
+                    let factor = [1.0f64, 1.35, 1.60, 1.90][lv_u].powi(empty_slots as i32);
                     *mult = ((*mult as f64) * factor).round() as i64;
-                    return Some((format!("x{factor:.1} M!"), col_xmult, true));
+                    return Some((format!("x{factor:.2} M!"), col_xmult, true));
                 }
             }
             TalismanKind::CoeurDeJade => {
                 if active_jade_remaining > 0 {
-                    let factor = [1.0f64, 1.25, 1.35, 1.50][lv_u]
-                        .powi(active_jade_remaining.min(8));
+                    let factor = [1.0f64, 1.15, 1.25, 1.35][lv_u]
+                        .powi(active_jade_remaining.min(6));
                     *mult = ((*mult as f64) * factor).round() as i64;
                     return Some((format!("x{factor:.2} M!"), col_xmult, true));
+                }
+            }
+            TalismanKind::HarmonieElements => {
+                let n = self.suits_played_mask.count_ones() as i64;
+                if n > 0 {
+                    let add_m = n * [0, 3, 5, 8][lv_u];
+                    *mult += add_m;
+                    return Some((format!("+{add_m} M"), col_mult, false));
+                }
+            }
+            TalismanKind::EclatDeCristal => {
+                if mv.positions.iter().any(|p| p.z >= 2) {
+                    let add_b = [0, 40, 75, 120][lv_u];
+                    *base += add_b;
+                    *mult += lv_u as i64;
+                    return Some((format!("+{add_b}B +{lv_u}M"), col_mult, false));
+                }
+            }
+            TalismanKind::HorlogeCeleste => {
+                if elapsed_since_last < 3.0 {
+                    self.horloge_bonus_mult += lv_u as i64;
+                    *speed_bonus = true;
+                }
+                if self.horloge_bonus_mult > 0 {
+                    *mult += self.horloge_bonus_mult;
+                    return Some((format!("+{} M", self.horloge_bonus_mult), col_mult, false));
+                }
+            }
+            TalismanKind::MiroirImperial => {
+                if self.active_boss().is_some() || self.mirror_active() || self.vortex_active() {
+                    let factor = [1.0f64, 1.8, 2.4, 3.2][lv_u];
+                    *mult = ((*mult as f64) * factor).round() as i64;
+                    return Some((format!("x{factor:.1} M!"), col_xmult, true));
                 }
             }
             TalismanKind::SceauCombo | TalismanKind::CopisteImperial => {}
@@ -690,12 +768,13 @@ impl AscensionRun {
         active_jade_remaining: i32,
         extra_mult: i64,
         bag_joker_count: usize,
+        meta: &MetaProgress,
     ) -> (i64, i64, i64, i32, i64, bool, bool) {
-        self.flush_trigger_queue();
+        self.flush_trigger_queue(meta);
         let was_won = self.level_won;
         let prev_ratio = (self.score as f64 / self.target.max(1) as f64).clamp(0.0, 1.0);
         let jokers_disabled = self.jokers_disabled();
-        let silenced = self.talismans_silenced();
+        let silenced_count = self.silenced_talisman_count();
         let raw_has_joker = mv.specs.iter().any(|s| s.material == TileMaterial::Joker);
         let has_joker = !jokers_disabled && raw_has_joker;
         if jokers_disabled && raw_has_joker {
@@ -712,17 +791,21 @@ impl AscensionRun {
             .unwrap_or(mv.specs[0].kind.suit());
 
         let s_idx = Self::suit_idx(non_joker_suit);
+        self.suits_played_mask |= 1u8 << s_idx;
         let eff_suit = self.effective_combo_suit(non_joker_suit);
         let mut penalty: i64 = 0;
         let mut switched_suit = false;
 
         if has_joker {
             self.combo_mult += 1;
-            if !silenced {
-                let chaos_lv = self.talisman_level(TalismanKind::CouronneChaos);
-                if chaos_lv > 0 {
-                    self.combo_mult += chaos_lv as i32;
-                }
+            if let Some(chaos_lv) = self
+                .talismans
+                .iter()
+                .enumerate()
+                .find(|&(idx, &(k, _))| k == TalismanKind::CouronneChaos && idx >= silenced_count)
+                .map(|(_, &(_, lv))| lv)
+            {
+                self.combo_mult += chaos_lv as i32;
             }
         } else if self.last_suit == Some(eff_suit) {
             self.combo_mult += 1;
@@ -751,13 +834,20 @@ impl AscensionRun {
             } else {
                 self.combo_mult = self.starting_combo();
             }
-            if !silenced && self.has_talisman(TalismanKind::SceauCombo) {
+            if self.is_talisman_active_anywhere(TalismanKind::SceauCombo) {
                 self.pop_talisman(TalismanKind::SceauCombo);
             }
         }
 
         self.cascade_streak += 1;
+        self.round_pairs_played += 1;
         self.forge_pair_counter += 1;
+
+        let col_base = Color::from_rgba(104, 212, 255, 255);
+        let col_mult = Color::from_rgba(255, 134, 98, 255);
+        let col_xmult = Color::from_rgba(255, 96, 232, 255);
+        let col_coin = Color::from_rgba(255, 218, 72, 255);
+        let mut steps: VecDeque<ScoreTriggerStep> = VecDeque::new();
 
         let mut base: i64 = match self.active_boss() {
             Some(BossKind::VentContraire(blocked_suit)) if non_joker_suit == blocked_suit => {
@@ -776,6 +866,18 @@ impl AscensionRun {
             }
         };
 
+        let initial_base = base;
+        let initial_mult: i64 = 1;
+        steps.push_back(ScoreTriggerStep {
+            source: TriggerSource::Equation,
+            label: format!("Tuiles {}", non_joker_suit.label()),
+            badge: format!("+{base} Base"),
+            color: col_base,
+            running_base: base,
+            running_mult: initial_mult,
+            is_mult_x: false,
+        });
+
         let gold_count = mv
             .specs
             .iter()
@@ -789,12 +891,39 @@ impl AscensionRun {
         if gold_count > 0 {
             base *= 2;
             self.coins += gold_count * 2;
+            steps.push_back(ScoreTriggerStep {
+                source: TriggerSource::Equation,
+                label: "Tuile OR".to_string(),
+                badge: format!("x2 B +{coins_gained}P"),
+                color: col_coin,
+                running_base: base,
+                running_mult: initial_mult,
+                is_mult_x: true,
+            });
         }
 
         let mut mult: i64 = (self.combo_mult + self.suit_mult_bonus[s_idx]) as i64 + extra_mult;
+        steps.push_back(ScoreTriggerStep {
+            source: TriggerSource::Equation,
+            label: format!("Combo x{}", self.combo_mult),
+            badge: format!("{mult} Mult"),
+            color: col_mult,
+            running_base: base,
+            running_mult: mult,
+            is_mult_x: false,
+        });
 
         if active_jade_remaining > 0 {
             mult += active_jade_remaining as i64;
+            steps.push_back(ScoreTriggerStep {
+                source: TriggerSource::Equation,
+                label: "Jade actif".to_string(),
+                badge: format!("+{active_jade_remaining} Mult"),
+                color: Color::from_rgba(88, 232, 152, 255),
+                running_base: base,
+                running_mult: mult,
+                is_mult_x: false,
+            });
         }
 
         let is_triplet_move = mv.is_triplet || mv.specs.len() >= 3;
@@ -805,12 +934,17 @@ impl AscensionRun {
         if self.starter == AscensionStarter::SablierVent && self.speed_timer > 0.0 {
             mult += 2;
             speed_bonus = true;
+            steps.push_back(ScoreTriggerStep {
+                source: TriggerSource::Equation,
+                label: "Vitesse".to_string(),
+                badge: "+2 Mult".to_string(),
+                color: Color::from_rgba(68, 232, 224, 255),
+                running_base: base,
+                running_mult: mult,
+                is_mult_x: false,
+            });
         }
         self.speed_timer = self.speed_max;
-
-        let col_xmult = Color::from_rgba(255, 96, 232, 255);
-        let col_mult = Color::from_rgba(255, 134, 98, 255);
-        let mut steps: VecDeque<ScoreTriggerStep> = VecDeque::new();
 
         // Active Spell Buff: Alignement Zen (+3 Mult)
         if self.align_zen_moves > 0 {
@@ -818,7 +952,8 @@ impl AscensionRun {
             mult += 3;
             steps.push_back(ScoreTriggerStep {
                 source: TriggerSource::Triplet,
-                badge: "ZEN +3M".to_string(),
+                label: "Alignement Zen".to_string(),
+                badge: "+3 Mult".to_string(),
                 color: Color::from_rgba(88, 224, 186, 255),
                 running_base: base,
                 running_mult: mult,
@@ -826,12 +961,20 @@ impl AscensionRun {
             });
         }
 
-        let initial_base = base;
-        let initial_mult = mult;
-
-        // STRICT LEFT -> RIGHT Talisman evaluation: place +Base/+Mult before xMult!
-        if !silenced {
+        // STRICT LEFT -> RIGHT Talisman evaluation (left half silenced by SceauDuSilence!)
+        let tal_passes = if self.voeu_double_talismans {
+            self.voeu_double_talismans = false;
+            2
+        } else {
+            1
+        };
+        let mut any_tal_silenced = false;
+        for pass in 0..tal_passes {
             for slot_idx in 0..self.talismans.len() {
+                if slot_idx < silenced_count {
+                    any_tal_silenced = true;
+                    continue;
+                }
                 let (tal, lv) = self.talismans[slot_idx];
                 let triggered = if tal == TalismanKind::CopisteImperial {
                     if let Some(&(right_tal, right_lv)) = self.talismans.get(slot_idx + 1) {
@@ -880,8 +1023,14 @@ impl AscensionRun {
                     )
                 };
                 if let Some((badge, color, is_mult_x)) = triggered {
+                    let lbl = if pass == 1 {
+                        format!("Voeu: {}", tal.title())
+                    } else {
+                        tal.title().to_string()
+                    };
                     steps.push_back(ScoreTriggerStep {
                         source: TriggerSource::Talisman(slot_idx),
+                        label: lbl,
                         badge,
                         color,
                         running_base: base,
@@ -890,10 +1039,46 @@ impl AscensionRun {
                     });
                 }
             }
-        } else if !self.talismans.is_empty() {
+        }
+        if any_tal_silenced {
             if let Some(boss) = self.boss {
                 self.boss_taunt = boss.taunt_trigger().to_string();
                 self.boss_flash = 0.7;
+            }
+        }
+
+        // Sceau de Resonance: retriggers rightmost active Talisman!
+        if self.has_seal(RuleSealKind::SceauResonance) && self.talismans.len() > silenced_count {
+            let r_idx = self.talismans.len() - 1;
+            let (r_tal, r_lv) = self.talismans[r_idx];
+            if r_tal != TalismanKind::CopisteImperial {
+                if let Some((badge, color, is_mult_x)) = self.eval_single_talisman(
+                    r_tal,
+                    r_lv,
+                    mv,
+                    non_joker_suit,
+                    gold_count,
+                    is_triplet_move,
+                    elapsed_since_last,
+                    bag_joker_count,
+                    has_joker,
+                    switched_suit,
+                    active_jade_remaining,
+                    &mut base,
+                    &mut mult,
+                    &mut coins_gained,
+                    &mut speed_bonus,
+                ) {
+                    steps.push_back(ScoreTriggerStep {
+                        source: TriggerSource::Talisman(r_idx),
+                        label: format!("Resonance: {}", r_tal.title()),
+                        badge: format!("ECHO {badge}"),
+                        color,
+                        running_base: base,
+                        running_mult: mult,
+                        is_mult_x,
+                    });
+                }
             }
         }
 
@@ -946,11 +1131,19 @@ impl AscensionRun {
                         triggered = Some(("FORGE x1.5!".to_string(), Color::from_rgba(255, 168, 56, 255), true));
                     }
                 }
+                RuleSealKind::SceauAurore => {
+                    if self.round_pairs_played <= 3 {
+                        base += 60;
+                        mult *= 2;
+                        triggered = Some(("+60B x2M!".to_string(), Color::from_rgba(255, 178, 72, 255), true));
+                    }
+                }
                 _ => {}
             }
             if let Some((badge, color, is_mult_x)) = triggered {
                 steps.push_back(ScoreTriggerStep {
                     source: TriggerSource::Seal(slot_idx),
+                    label: seal.title().to_string(),
                     badge,
                     color,
                     running_base: base,
@@ -967,7 +1160,8 @@ impl AscensionRun {
             mult *= 3;
             steps.push_back(ScoreTriggerStep {
                 source: TriggerSource::Triplet,
-                badge: "ECLIPSE x3!".to_string(),
+                label: "Eclipse Rouge".to_string(),
+                badge: "+150B x3M!".to_string(),
                 color: Color::from_rgba(255, 88, 102, 255),
                 running_base: base,
                 running_mult: mult,
@@ -979,7 +1173,8 @@ impl AscensionRun {
             mult *= 3;
             steps.push_back(ScoreTriggerStep {
                 source: TriggerSource::Triplet,
-                badge: "TRIO x3!".to_string(),
+                label: "Trio !".to_string(),
+                badge: "x3 Mult !".to_string(),
                 color: col_xmult,
                 running_base: base,
                 running_mult: mult,
@@ -991,10 +1186,12 @@ impl AscensionRun {
         self.score += total;
         let new_ratio = (self.score as f64 / self.target.max(1) as f64).clamp(0.0, 1.0);
         if let Some(boss) = self.active_boss() {
-            if total >= 300
-                || (prev_ratio < 0.50 && new_ratio >= 0.50)
-                || (prev_ratio < 0.85 && new_ratio >= 0.85)
-            {
+            if prev_ratio < 0.50 && new_ratio >= 0.50 && !self.boss_phase2_triggered {
+                self.boss_phase2_triggered = true;
+                self.pending_boss_phase2 = true;
+                self.boss_taunt = boss.taunt_hurt().to_string();
+                self.boss_hurt_flash = 1.0;
+            } else if total >= 300 || (prev_ratio < 0.85 && new_ratio >= 0.85) {
                 self.boss_taunt = boss.taunt_hurt().to_string();
                 self.boss_hurt_flash = 1.0;
             }
@@ -1007,24 +1204,20 @@ impl AscensionRun {
         if !steps.is_empty() && total > 0 {
             self.last_formula = format!("{initial_base} x {initial_mult}");
             self.trigger_queue = steps;
-            self.trigger_timer = 0.05;
+            self.trigger_timer = 0.04;
             self.pending_tally_score = Some(total);
             self.pending_was_triplet = is_triplet_move;
+            self.calc_banner_timer = 1.4;
         } else {
-            self.last_formula = if is_triplet_move {
-                format!("TRIO {base} x {mult} = {total}")
-            } else {
-                format!("{base} x {mult} = {total}")
-            };
+            self.last_formula = format!("{base} x {mult} = {total}");
             if total > 0 {
                 self.tally_start_score = self.displayed_score;
                 self.tally_elapsed = 0.0;
-                self.tally_duration = (0.45 + (total as f32 / 700.0)).clamp(0.45, 1.45);
+                self.tally_duration = (0.45 + (total as f32 / 750.0)).clamp(0.45, 1.4);
                 self.tick_cooldown = 0.0;
                 self.tick_step = 0;
-                if total >= 400 {
-                    self.pending_big_score_fanfare = true;
-                }
+                self.pending_climax_tier = ScoreEffectTier::for_score(total, meta);
+                self.pending_big_score_fanfare = self.pending_climax_tier.is_some();
             }
         }
 
@@ -1053,11 +1246,17 @@ impl AscensionRun {
     fn update_animations(
         &mut self,
         dt: f32,
+        fast_scoring: bool,
+        meta: &MetaProgress,
         sounds: &SoundBank,
         particles: &mut Vec<Particle>,
-    ) -> (bool, bool) {
+    ) -> (bool, Option<ScoreEffectTier>, bool) {
         let mut fire_win_celebration = false;
-        let mut fire_big_score = false;
+        let mut fire_tier: Option<ScoreEffectTier> = None;
+        let fire_boss_p2 = self.pending_boss_phase2;
+        if fire_boss_p2 {
+            self.pending_boss_phase2 = false;
+        }
 
         if self.uses_speed_timer()
             && !self.level_won
@@ -1075,18 +1274,30 @@ impl AscensionRun {
             }
         }
 
-        // Decay floating activation badges
+        // Decay floating activation badges & Boss intro
         self.active_trigger_badges.retain_mut(|b| {
             b.3 -= dt;
             b.3 > 0.0
         });
+        if self.boss_intro_timer > 0.0 {
+            self.boss_intro_timer = (self.boss_intro_timer - dt).max(0.0);
+        }
+        if self.calc_banner_timer > 0.0 && self.trigger_queue.is_empty() && !self.is_tallying() {
+            self.calc_banner_timer = (self.calc_banner_timer - dt).max(0.0);
+        }
 
-        // Sequential Balatro-style left-to-right power tile activation queue
+        // Sequential Balatro-style step-by-step calculation (Mode Lent vs Option Rapide)
         if !self.trigger_queue.is_empty() {
             self.trigger_timer -= dt;
             if self.trigger_timer <= 0.0 {
                 if let Some(step) = self.trigger_queue.pop_front() {
-                    self.trigger_timer = 0.17;
+                    self.trigger_timer = if fast_scoring {
+                        0.085
+                    } else if step.is_mult_x {
+                        0.40
+                    } else {
+                        0.30
+                    };
                     match step.source {
                         TriggerSource::Talisman(idx) => {
                             if idx < self.talisman_pops.len() {
@@ -1098,13 +1309,19 @@ impl AscensionRun {
                                 self.seal_pops[idx] = 1.0;
                             }
                         }
-                        TriggerSource::Triplet => {}
+                        TriggerSource::Equation | TriggerSource::Triplet => {}
                     }
-                    self.active_trigger_badges
-                        .push((step.source, step.badge, step.color, 0.72));
+                    self.active_calc_label = step.label;
+                    self.active_calc_badge = step.badge.clone();
+                    self.active_calc_color = step.color;
+                    self.calc_banner_timer = if fast_scoring { 0.75 } else { 1.35 };
+                    if step.source != TriggerSource::Equation {
+                        self.active_trigger_badges
+                            .push((step.source, step.badge, step.color, if fast_scoring { 0.55 } else { 0.90 }));
+                    }
                     self.last_formula = format!("{} x {}", step.running_base, step.running_mult);
                     self.formula_pop = 1.0;
-                    sounds.play_score_tick(self.trigger_step_idx);
+                    sounds.play_step_ping(self.trigger_step_idx, step.is_mult_x);
                     self.trigger_step_idx += if step.is_mult_x { 2 } else { 1 };
                 }
             }
@@ -1114,21 +1331,33 @@ impl AscensionRun {
             } else {
                 format!("{} = {total}", self.last_formula)
             };
+            self.active_calc_label = if self.pending_was_triplet {
+                "TOTAL TRIO".to_string()
+            } else {
+                "TOTAL DU COUP".to_string()
+            };
+            self.active_calc_badge = format!("+{total} pts");
+            self.active_calc_color = ScoreEffectTier::for_score(total, meta)
+                .map_or(Color::from_rgba(255, 224, 108, 255), |t| t.accent());
+            self.calc_banner_timer = if fast_scoring { 0.85 } else { 1.55 };
             self.tally_start_score = self.displayed_score;
             self.tally_elapsed = 0.0;
-            self.tally_duration = (0.42 + (total as f32 / 750.0)).clamp(0.42, 1.35);
+            self.tally_duration = if fast_scoring {
+                (0.22 + (total as f32 / 1800.0)).clamp(0.22, 0.50)
+            } else {
+                (0.55 + (total as f32 / 750.0)).clamp(0.55, 1.45)
+            };
             self.tick_cooldown = 0.0;
             self.tick_step = 0;
-            if total >= 400 {
-                self.pending_big_score_fanfare = true;
-            }
+            self.pending_climax_tier = ScoreEffectTier::for_score(total, meta);
+            self.pending_big_score_fanfare = self.pending_climax_tier.is_some();
         }
 
         if !self.trigger_queue.is_empty() {
-            // Pause numeric tally roll until all power tiles finish firing one-by-one!
+            // Pause numeric tally roll until all equation/power steps finish firing!
         } else if self.is_tallying() {
             self.tally_elapsed += dt;
-            let dur = self.tally_duration.max(0.2);
+            let dur = self.tally_duration.max(0.18);
             let t = (self.tally_elapsed / dur).clamp(0.0, 1.0);
             let eased = if t < 0.5 {
                 2.0 * t * t
@@ -1142,7 +1371,9 @@ impl AscensionRun {
             if self.tick_cooldown <= 0.0 {
                 sounds.play_score_tick(self.tick_step);
                 self.tick_step += 1;
-                self.tick_cooldown = if self.last_move_total >= 400 {
+                self.tick_cooldown = if fast_scoring {
+                    0.045
+                } else if self.last_move_total >= 400 {
                     (0.085 - self.tick_step as f32 * 0.0055).max(0.022)
                 } else {
                     (0.095 - self.tick_step as f32 * 0.006).max(0.030)
@@ -1168,14 +1399,14 @@ impl AscensionRun {
                 self.displayed_score = self.score as f64;
                 if self.pending_big_score_fanfare {
                     self.pending_big_score_fanfare = false;
-                    fire_big_score = true;
+                    fire_tier = self.pending_climax_tier.take();
                 }
             }
         } else {
             self.displayed_score = self.score as f64;
             if self.pending_big_score_fanfare {
                 self.pending_big_score_fanfare = false;
-                fire_big_score = true;
+                fire_tier = self.pending_climax_tier.take();
             }
         }
 
@@ -1210,7 +1441,7 @@ impl AscensionRun {
             self.boss_hurt_flash = (self.boss_hurt_flash - dt * 2.4).max(0.0);
         }
 
-        (fire_win_celebration, fire_big_score)
+        (fire_win_celebration, fire_tier, fire_boss_p2)
     }
 
     fn refresh_shop_items(&mut self, rng: &mut Rng, meta: &MetaProgress) {
@@ -1327,22 +1558,30 @@ impl AscensionRun {
             });
         }
 
-        // Slot 4: Guaranteed Active Spell offer!
-        let all_spells = SpellKind::all();
-        let sp = all_spells[rng.gen_range(all_spells.len())];
+        // Slot 4: Guaranteed unlocked Active Spell offer!
+        let available_spells: Vec<SpellKind> = SpellKind::all()
+            .into_iter()
+            .filter(|s| s.is_unlocked(meta))
+            .collect();
+        let spell_pool: &[SpellKind] = if available_spells.is_empty() {
+            &[SpellKind::ToucheOr]
+        } else {
+            &available_spells
+        };
+        let sp = spell_pool[rng.gen_range(spell_pool.len())];
         items.push(ShopItem {
             offer: ShopOffer::Spell(sp),
             price: self.spell_price_for(sp),
             sold: false,
         });
 
-        // Slot 5: Bag mod (or extra Spell)
+        // Slot 5: Bag mod (or extra unlocked Spell)
         let bag_offer = match rng.gen_range(5) {
             0 => (ShopOffer::UpgradeBagGold, 5),
             1 => (ShopOffer::UpgradeBagJade, 5),
             2 if can_add_joker => (ShopOffer::AddJokerPair, joker_price),
             3 => {
-                let sp2 = all_spells[rng.gen_range(all_spells.len())];
+                let sp2 = spell_pool[rng.gen_range(spell_pool.len())];
                 (ShopOffer::Spell(sp2), self.spell_price_for(sp2))
             }
             _ => {
@@ -1447,15 +1686,19 @@ impl AscensionRun {
             if self.defeated_boss_ids.len() >= 6 {
                 self.defeated_boss_ids.clear();
             }
-            // Catalyseur Runique grants a free random Spell after defeating a Boss!
-            if !self.talismans_silenced()
-                && self.has_talisman(TalismanKind::CatalyseurRunique)
+            // Catalyseur Runique grants a free random unlocked Spell after defeating a Boss!
+            if self.is_talisman_active_anywhere(TalismanKind::CatalyseurRunique)
                 && self.spells.len() < self.max_spell_slots()
             {
-                let all_sp = SpellKind::all();
-                let gift = all_sp[rng.gen_range(all_sp.len())];
-                self.spells.push(gift);
-                meta.mark_spell(gift);
+                let unlocked_sp: Vec<SpellKind> = SpellKind::all()
+                    .into_iter()
+                    .filter(|s| s.is_unlocked(meta))
+                    .collect();
+                if !unlocked_sp.is_empty() {
+                    let gift = unlocked_sp[rng.gen_range(unlocked_sp.len())];
+                    self.spells.push(gift);
+                    meta.mark_spell(gift);
+                }
             }
         }
 
@@ -1482,11 +1725,17 @@ impl AscensionRun {
             .map_or_else(String::new, |b| b.taunt_intro().to_string());
         self.boss_flash = 0.0;
         self.boss_hurt_flash = 0.0;
+        self.boss_intro_timer = if self.boss.is_some() { 1.8 } else { 0.0 };
+        self.boss_phase2_triggered = false;
+        self.pending_boss_phase2 = false;
         self.cascade_streak = 0;
         self.eclipse_next_move = false;
         self.align_zen_moves = 0;
         self.boss_neutralized = false;
         self.spell_cast_this_round = false;
+        self.suits_played_mask = 0;
+        self.round_pairs_played = 0;
+        self.voeu_double_talismans = false;
         self.forge_pair_counter = 0;
         self.spell_pops = [0.0; 3];
 
@@ -1514,6 +1763,10 @@ impl AscensionRun {
         self.active_trigger_badges.clear();
         self.pending_tally_score = None;
         self.pending_was_triplet = false;
+        self.pending_climax_tier = None;
+        self.active_calc_label.clear();
+        self.active_calc_badge.clear();
+        self.calc_banner_timer = 0.0;
         self.level_won = false;
         self.run_complete_modal = false;
         self.run_lost = false;
@@ -1617,14 +1870,14 @@ fn compute_board_metrics(
 /// Snapshot of all unlockable challenges, starters, and classic presets before a meta update.
 #[derive(Clone)]
 struct UnlockSnapshot {
-    conditions: [bool; 16],
+    conditions: [bool; 22],
     starters: [bool; 6],
     presets: [bool; 12],
 }
 
 impl UnlockSnapshot {
     fn capture(meta: &MetaProgress) -> Self {
-        let mut conditions = [false; 16];
+        let mut conditions = [false; 22];
         for (i, c) in UnlockCondition::all().into_iter().enumerate() {
             conditions[i] = c.is_unlocked(meta);
         }
@@ -1720,6 +1973,212 @@ fn collect_new_unlocks(
     } else {
         false
     }
+}
+
+/// Active visual climax overlay triggered by a high-scoring move or Codex preview.
+#[derive(Clone, Copy, Debug)]
+struct ScoreClimaxEffect {
+    tier: ScoreEffectTier,
+    elapsed: f32,
+    duration: f32,
+}
+
+impl ScoreClimaxEffect {
+    fn new(tier: ScoreEffectTier) -> Self {
+        let duration = match tier {
+            ScoreEffectTier::EtincelleBambou => 0.70,
+            ScoreEffectTier::FlammeOr => 0.95,
+            ScoreEffectTier::TonnerreJade => 1.15,
+            ScoreEffectTier::FureurDragon => 1.35,
+            ScoreEffectTier::SupernovaCeleste => 1.55,
+            ScoreEffectTier::EclipseCosmique => 1.85,
+        };
+        Self {
+            tier,
+            elapsed: 0.0,
+            duration,
+        }
+    }
+}
+
+fn trigger_score_climax(
+    tier: ScoreEffectTier,
+    sw: f32,
+    sh: f32,
+    sounds: &SoundBank,
+    screen_shake: &mut f32,
+    shockwaves: &mut Vec<Shockwave>,
+    particles: &mut Vec<Particle>,
+    floating_texts: &mut Vec<FloatingText>,
+    climax: &mut Option<ScoreClimaxEffect>,
+) {
+    sounds.play_score_tier(tier.index());
+    let ac = tier.accent();
+    *climax = Some(ScoreClimaxEffect::new(tier));
+    let shake = match tier {
+        ScoreEffectTier::EtincelleBambou => 0.25,
+        ScoreEffectTier::FlammeOr => 0.55,
+        ScoreEffectTier::TonnerreJade => 0.78,
+        ScoreEffectTier::FureurDragon => 0.92,
+        ScoreEffectTier::SupernovaCeleste => 1.0,
+        ScoreEffectTier::EclipseCosmique => 1.15,
+    };
+    *screen_shake = screen_shake.max(shake);
+    shockwaves.push(Shockwave::new(sw * 0.5, sh * 0.45, sw * (0.20 + tier.index() as f32 * 0.06), ac));
+    if tier.index() >= 2 {
+        shockwaves.push(Shockwave::new(
+            sw * 0.5,
+            sh * 0.45,
+            sw * (0.14 + tier.index() as f32 * 0.045),
+            Color::from_rgba(255, 240, 176, 255),
+        ));
+    }
+    let burst_n = 14 + tier.index() * 10;
+    Particle::spawn_burst(particles, sw * 0.5, sh * 0.45, burst_n, ac, 0.9 + tier.index() as f32 * 0.16);
+    floating_texts.push(FloatingText::new(
+        tier.impact_banner(),
+        sw * 0.5,
+        sh * 0.34,
+        ac,
+        30.0 + tier.index() as f32 * 3.2,
+    ));
+}
+
+fn draw_score_climax(climax: &mut Option<ScoreClimaxEffect>, sw: f32, sh: f32, dt: f32) {
+    let Some(fx) = climax.as_mut() else {
+        return;
+    };
+    fx.elapsed += dt;
+    let p = (fx.elapsed / fx.duration).clamp(0.0, 1.0);
+    let alpha = (1.0 - p * p).max(0.0);
+    let cx = sw * 0.5;
+    let cy = sh * 0.45;
+    let ac = fx.tier.accent();
+
+    match fx.tier {
+        ScoreEffectTier::EtincelleBambou => {
+            let r = 40.0 + p * 180.0;
+            draw_circle_lines(cx, cy, r, 3.0, Color::new(ac.r, ac.g, ac.b, alpha * 0.7));
+        }
+        ScoreEffectTier::FlammeOr => {
+            draw_rectangle_lines(3.0, 3.0, sw - 6.0, sh - 6.0, 8.0 * alpha, Color::new(ac.r, ac.g, ac.b, alpha * 0.65));
+            let r = 60.0 + p * 260.0;
+            draw_circle(cx, cy, r * 0.45, Color::new(1.0, 0.85, 0.32, alpha * 0.14));
+            for i in 0..8 {
+                let a = i as f32 * std::f32::consts::FRAC_PI_4 + p * 1.4;
+                let x = cx + a.cos() * r;
+                let y = cy + a.sin() * r * 0.65;
+                draw_circle(x, y, (10.0 * alpha).max(1.5), Color::new(1.0, 0.80, 0.25, alpha * 0.8));
+            }
+        }
+        ScoreEffectTier::TonnerreJade => {
+            draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.20, 0.92, 0.82, alpha * 0.14));
+            draw_rectangle_lines(4.0, 4.0, sw - 8.0, sh - 8.0, 10.0 * alpha, Color::new(ac.r, ac.g, ac.b, alpha * 0.8));
+            for side in [-1.0f32, 1.0] {
+                let bx = cx + side * (sw * 0.22 + p * 70.0);
+                draw_line(bx, 0.0, bx - side * 42.0, sh * 0.35, 5.0 * alpha, Color::new(0.75, 1.0, 0.96, alpha));
+                draw_line(bx - side * 42.0, sh * 0.35, bx + side * 26.0, sh * 0.72, 4.0 * alpha, Color::new(0.20, 0.96, 0.80, alpha));
+            }
+        }
+        ScoreEffectTier::FureurDragon => {
+            draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.95, 0.22, 0.12, alpha * 0.16));
+            draw_rectangle_lines(4.0, 4.0, sw - 8.0, sh - 8.0, 14.0 * alpha, Color::new(1.0, 0.42, 0.18, alpha * 0.85));
+            for i in 0..12 {
+                let a = i as f32 * (std::f32::consts::TAU / 12.0) + p * 1.8;
+                let r1 = 50.0 + p * 190.0;
+                let r2 = r1 + 95.0;
+                draw_line(
+                    cx + a.cos() * r1,
+                    cy + a.sin() * r1 * 0.72,
+                    cx + a.cos() * r2,
+                    cy + a.sin() * r2 * 0.72,
+                    5.0 * alpha,
+                    Color::new(1.0, 0.72, 0.22, alpha * 0.85),
+                );
+            }
+        }
+        ScoreEffectTier::SupernovaCeleste => {
+            draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.92, 0.48, 1.0, alpha * 0.18));
+            let rays = 16;
+            for i in 0..rays {
+                let a = i as f32 * (std::f32::consts::TAU / rays as f32) + p * 0.9;
+                let col = if i % 2 == 0 {
+                    Color::new(1.0, 0.56, 0.98, alpha * 0.55)
+                } else {
+                    Color::new(0.45, 0.92, 1.0, alpha * 0.55)
+                };
+                draw_line(
+                    cx,
+                    cy,
+                    cx + a.cos() * sw * 0.75,
+                    cy + a.sin() * sw * 0.75,
+                    12.0 * alpha,
+                    col,
+                );
+            }
+            draw_circle(cx, cy, 35.0 + p * 150.0, Color::new(1.0, 0.95, 1.0, alpha * 0.35));
+        }
+        ScoreEffectTier::EclipseCosmique => {
+            draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.08, 0.04, 0.18, alpha * 0.48));
+            let r = 80.0 + p * 260.0;
+            draw_poly_lines(cx, cy, 8, r, p * 48.0, 5.0 * alpha, Color::new(1.0, 0.86, 0.38, alpha));
+            draw_poly_lines(cx, cy, 8, r * 0.78, -p * 64.0, 4.0 * alpha, Color::new(0.72, 0.52, 1.0, alpha));
+            for i in 0..18 {
+                let a = i as f32 * (std::f32::consts::TAU / 18.0) + p * 1.4;
+                let dist = 90.0 + (p * 340.0) * (0.6 + (i % 3) as f32 * 0.25);
+                draw_circle(
+                    cx + a.cos() * dist,
+                    cy + a.sin() * dist * 0.65,
+                    (7.0 * alpha).max(1.5),
+                    Color::new(1.0, 0.90, 0.52, alpha),
+                );
+            }
+            draw_rectangle_lines(4.0, 4.0, sw - 8.0, sh - 8.0, 14.0 * alpha, Color::new(0.78, 0.56, 1.0, alpha * 0.9));
+        }
+    }
+
+    if p >= 1.0 {
+        *climax = None;
+    }
+}
+
+/// Draws the compact live step-by-step calculation breakdown pill during Mode Lent / Rapide.
+fn draw_calc_stage_banner(
+    ascension: &AscensionRun,
+    fast_scoring: bool,
+    sw: f32,
+    y_top: f32,
+    compact: bool,
+) {
+    if ascension.trigger_queue.is_empty() && ascension.calc_banner_timer <= 0.0 {
+        return;
+    }
+    if ascension.active_calc_label.is_empty() {
+        return;
+    }
+    let alpha = if !ascension.trigger_queue.is_empty() || ascension.is_tallying() {
+        1.0
+    } else {
+        (ascension.calc_banner_timer / 0.45).clamp(0.0, 1.0)
+    };
+    let ac = ascension.active_calc_color;
+    let mode_tag = if fast_scoring { "RAPIDE" } else { "LENT" };
+    let txt = format!(
+        "[{}]  {}  {}   |   {}",
+        mode_tag, ascension.active_calc_label, ascension.active_calc_badge, ascension.last_formula
+    );
+    let mut fs = if compact { 14.0f32 } else { 19.0f32 };
+    let max_w = sw - 28.0;
+    while fs > 11.0 && measure_text(&txt, None, fs as u16, 1.0).width > max_w - 28.0 {
+        fs -= 1.0;
+    }
+    let d = measure_text(&txt, None, fs as u16, 1.0);
+    let bw = (d.width + 32.0).min(max_w);
+    let bh = if compact { 30.0 } else { 38.0 };
+    let bx = (sw - bw) * 0.5;
+    draw_rectangle(bx, y_top, bw, bh, Color::new(0.05, 0.09, 0.08, 0.94 * alpha));
+    draw_rectangle_lines(bx, y_top, bw, bh, 2.5, Color::new(ac.r, ac.g, ac.b, alpha));
+    draw_text(&txt, bx + (bw - d.width) * 0.5, y_top + bh * 0.68, fs, Color::new(1.0, 0.96, 0.86, alpha));
 }
 
 /// Draws the right-flank Active Spell Dock during Ascension gameplay (adapts to compact height).
@@ -1859,6 +2318,11 @@ fn draw_spell_dock(
     if ascension.eclipse_next_move {
         draw_rectangle(px + 6.0, chip_y - chip_h, pw - 12.0, chip_h, Color::from_rgba(156, 36, 56, 242));
         draw_text("ECLIPSE x3", px + 10.0, chip_y - 4.0, chip_fs, Color::from_rgba(255, 218, 128, 255));
+        chip_y -= chip_h + 4.0;
+    }
+    if ascension.voeu_double_talismans {
+        draw_rectangle(px + 6.0, chip_y - chip_h, pw - 12.0, chip_h, Color::from_rgba(168, 118, 24, 242));
+        draw_text("VOEU x2", px + 14.0, chip_y - 4.0, chip_fs, Color::from_rgba(255, 242, 168, 255));
     }
 
     (tooltip, cast_slot)
@@ -1896,9 +2360,15 @@ fn draw_spell_strip(
     if ascension.align_zen_moves > 0 {
         draw_rectangle(bx, by, 54.0, 18.0, Color::from_rgba(32, 118, 98, 240));
         draw_text(&format!("ZEN x{}", ascension.align_zen_moves), bx + 5.0, by + 13.0, 13.0, Color::from_rgba(196, 255, 236, 255));
+        bx += 58.0;
     } else if ascension.eclipse_next_move {
         draw_rectangle(bx, by, 68.0, 18.0, Color::from_rgba(156, 36, 56, 242));
         draw_text("ECL x3", bx + 8.0, by + 13.0, 13.0, Color::from_rgba(255, 218, 128, 255));
+        bx += 72.0;
+    }
+    if ascension.voeu_double_talismans {
+        draw_rectangle(bx, by, 68.0, 18.0, Color::from_rgba(168, 118, 24, 242));
+        draw_text("VOEU x2", bx + 6.0, by + 13.0, 13.0, Color::from_rgba(255, 242, 168, 255));
     }
 
     let mp = Vec2::from(mouse_position());
@@ -2134,7 +2604,7 @@ fn draw_power_tray(
     gap: f32,
     interactive: bool,
     allow_sell: bool,
-    silenced: bool,
+    silenced_count: usize,
     drag_talisman: &mut Option<usize>,
     drag_seal: &mut Option<usize>,
     flying_tokens: &mut Vec<FlyingToken>,
@@ -2153,21 +2623,21 @@ fn draw_power_tray(
 
     // Subtle ordering caption (shortened automatically when tile size is compact)
     let compact_tray = tile_w < 46.0;
-    let cap = if silenced {
-        "Talismans BLOQUES"
+    let cap = if silenced_count > 0 {
+        format!("{silenced_count} slot(s) GAUCHE bloques -> reordonnez !")
     } else if compact_tray {
-        if allow_sell { "Talismans | Sceaux" } else { "Ordre G->D" }
+        if allow_sell { "Talismans | Sceaux".to_string() } else { "Ordre G->D".to_string() }
     } else if allow_sell {
-        "Glissez pour reordonner (G->D) | Vendez ici"
+        "Glissez pour reordonner (G->D) | Vendez ici".to_string()
     } else {
-        "Ordre gauche -> droite (glisser pour reordonner)"
+        "Ordre gauche -> droite (glisser pour reordonner)".to_string()
     };
     draw_text(
-        cap,
+        &cap,
         start_x,
         start_y - if compact_tray { 5.0 } else { 7.0 },
-        if compact_tray { 13.0 } else { 16.0 },
-        if silenced {
+        if compact_tray { 12.0 } else { 15.0 },
+        if silenced_count > 0 {
             Color::from_rgba(255, 118, 108, 240)
         } else {
             Color::from_rgba(196, 224, 206, 225)
@@ -2182,6 +2652,7 @@ fn draw_power_tray(
         let rect = Rect::new(x, start_y, tile_w, tile_h);
         tal_rects[slot] = rect;
         let pop = ascension.talisman_pops[slot];
+        let slot_silenced = slot < silenced_count;
         if let Some(&(tal, lvl)) = ascension.talismans.get(slot) {
             let hov = interactive && rect.contains(mp);
             let is_drag = *drag_talisman == Some(slot);
@@ -2199,11 +2670,15 @@ fn draw_power_tray(
                 &tal.effect_badge(lvl),
                 if is_drag { 0.45 } else { pop },
                 hov || is_drag,
-                silenced,
+                slot_silenced,
             );
+            if slot_silenced {
+                draw_line(rect.x + 4.0, rect.y + 4.0, rect.x + rect.w - 4.0, rect.y + rect.h - 4.0, 3.0, Color::from_rgba(224, 52, 52, 235));
+                draw_line(rect.x + rect.w - 4.0, rect.y + 4.0, rect.x + 4.0, rect.y + rect.h - 4.0, 3.0, Color::from_rgba(224, 52, 52, 235));
+            }
             if hov && !left_down {
-                let body = if silenced {
-                    "DESACTIVE par le Boss Sceau du Silence !".to_string()
+                let body = if slot_silenced {
+                    "DESACTIVE par Sceau du Silence ! Glissez-le a DROITE pour l'activer.".to_string()
                 } else {
                     format!(
                         "{}  |  {}  (Revente: {} P)  {}",
@@ -2524,9 +2999,23 @@ fn draw_boss_side_panel(
     );
     draw_rectangle_lines(hp_x, hp_y + 6.0, hp_w, 14.0, 1.5, Color::from_rgba(224, 172, 108, 225));
     let hp_left = (ascension.target - ascension.displayed_score.round() as i64).max(0);
-    let hp_lbl = format!("{hp_left} restants");
+    let hp_lbl = if ascension.boss_phase2_triggered {
+        format!("P2! {hp_left} rest.")
+    } else {
+        format!("{hp_left} restants")
+    };
     let hd = measure_text(&hp_lbl, None, 16, 1.0);
-    draw_text(&hp_lbl, px + (pw - hd.width) * 0.5, hp_y + 38.0, 16.0, Color::from_rgba(255, 206, 142, 245));
+    draw_text(
+        &hp_lbl,
+        px + (pw - hd.width) * 0.5,
+        hp_y + 38.0,
+        16.0,
+        if ascension.boss_phase2_triggered {
+            Color::from_rgba(255, 118, 92, 255)
+        } else {
+            Color::from_rgba(255, 206, 142, 245)
+        },
+    );
 
     // Rule summary box
     let ry = hp_y + 48.0;
@@ -2675,7 +3164,7 @@ impl LayoutProfile {
     }
 }
 
-const APP_VERSION: &str = "v17";
+const APP_VERSION: &str = "v18";
 
 /// Draws a subtle version watermark along the bottom edge of every screen.
 fn draw_version_watermark(sw: f32, sh: f32, state: GameState, layout: LayoutProfile) {
@@ -2781,6 +3270,7 @@ async fn main() {
     let mut particles: Vec<Particle> = Vec::new();
     let mut shockwaves: Vec<Shockwave> = Vec::new();
     let mut screen_shake: f32 = 0.0;
+    let mut score_climax: Option<ScoreClimaxEffect> = None;
 
     loop {
         let dt = get_frame_time().min(0.05);
@@ -2897,23 +3387,44 @@ async fn main() {
         let shake_y = (t_now * 78.0).cos() * shake_mag;
 
         if state == GameState::Ascension {
-            let (fire_win, fire_big) = ascension.update_animations(dt, &sounds, &mut particles);
-            if fire_big && !fire_win {
-                sounds.play_big_score();
-                screen_shake = 0.85;
+            let (fire_win, fire_tier, fire_boss_p2) = ascension.update_animations(
+                dt,
+                settings.fast_scoring,
+                &meta,
+                &sounds,
+                &mut particles,
+            );
+            if fire_boss_p2 {
+                sounds.play_boss_phase2();
+                screen_shake = screen_shake.max(0.95);
                 shockwaves.push(Shockwave::new(
                     sw * 0.5,
-                    sh * 0.45,
-                    sw * 0.36,
-                    Color::from_rgba(255, 132, 224, 255),
+                    sh * 0.46,
+                    sw * 0.44,
+                    Color::from_rgba(255, 76, 56, 255),
                 ));
                 floating_texts.push(FloatingText::new(
-                    "GROS COUP !",
+                    "PHASE 2 - BOSS EBRANLE !",
                     sw * 0.5,
-                    sh * 0.36,
-                    Color::from_rgba(255, 178, 255, 255),
-                    36.0,
+                    sh * 0.28,
+                    Color::from_rgba(255, 118, 86, 255),
+                    34.0,
                 ));
+            }
+            if let Some(tier) = fire_tier {
+                if !fire_win {
+                    trigger_score_climax(
+                        tier,
+                        sw,
+                        sh,
+                        &sounds,
+                        &mut screen_shake,
+                        &mut shockwaves,
+                        &mut particles,
+                        &mut floating_texts,
+                        &mut score_climax,
+                    );
+                }
             }
             if fire_win {
                 let rem = if ascension.starter == AscensionStarter::Architecte {
@@ -3109,7 +3620,7 @@ async fn main() {
                 draw_centered_wrapped_text("ROGUELITE & COMBOS", c2.x + c2.w * 0.5, c2.y + if compact_card { 25.0 } else { 38.0 }, c2.w - 24.0, if compact_card { 14.0 } else { 18.0 }, 18.0, Color::from_rgba(255, 198, 156, 235));
                 draw_centered_wrapped_text("Mode Ascension", c2.x + c2.w * 0.5, c2.y + if compact_card { 54.0 } else { 78.0 }, c2.w - 24.0, if compact_card { 26.0 } else { 34.0 }, 34.0, Color::from_rgba(255, 242, 196, 255));
                 draw_centered_wrapped_text(
-                    "6 starters, 30 Talismans, 12 Sceaux, 10 Sorts et 6 Boss incarnes.",
+                    "6 starters, 34 Talismans, 14 Sceaux, 12 Sorts, 6 Effets et 6 Boss.",
                     c2.x + c2.w * 0.5,
                     c2.y + if compact_card { 84.0 } else { 122.0 },
                     c2.w - 28.0,
@@ -4710,7 +5221,7 @@ async fn main() {
                 };
                 let bottom_h = if portrait_asc { 90.0 } else if compact_asc { 48.0 } else { 74.0 };
                 let is_architect = ascension.starter == AscensionStarter::Architecte;
-                let silenced = ascension.talismans_silenced();
+                let silenced_count = ascension.silenced_talisman_count();
                 let jokers_disabled = ascension.jokers_disabled();
                 let mirror_on = ascension.mirror_active();
                 let vortex_on = ascension.vortex_active();
@@ -4854,7 +5365,7 @@ async fn main() {
                         p_gap,
                         !input_blocked,
                         false,
-                        silenced,
+                        silenced_count,
                         &mut drag_talisman,
                         &mut drag_seal,
                         &mut flying_tokens,
@@ -4908,7 +5419,7 @@ async fn main() {
                         4.0,
                         !input_blocked,
                         false,
-                        silenced,
+                        silenced_count,
                         &mut drag_talisman,
                         &mut drag_seal,
                         &mut flying_tokens,
@@ -5054,7 +5565,7 @@ async fn main() {
                         6.0,
                         !input_blocked,
                         false,
-                        silenced,
+                        silenced_count,
                         &mut drag_talisman,
                         &mut drag_seal,
                         &mut flying_tokens,
@@ -5100,9 +5611,51 @@ async fn main() {
                         21.0,
                         Color::from_rgba(220, 234, 224, 245),
                     );
+                    let speed_btn_lbl = if settings.fast_scoring {
+                        "Score: Rapide"
+                    } else {
+                        "Score: Lent"
+                    };
+                    let speed_btn = Button::new(
+                        Rect::new(sw - 144.0, 52.0, 130.0, 34.0),
+                        speed_btn_lbl,
+                        if settings.fast_scoring {
+                            Color::from_rgba(168, 92, 42, 255)
+                        } else {
+                            Color::from_rgba(48, 92, 138, 255)
+                        },
+                    );
+                    if speed_btn.draw_and_check() && !input_blocked {
+                        settings.fast_scoring = !settings.fast_scoring;
+                        sounds.play_ui_click();
+                        save::save_state(&settings, sounds.enabled, &meta);
+                    }
                 }
 
-                // Personified Boss Portrait Panel on left flank (wide desktop) or compact banner (mobile/narrow)
+                // Quick Lent/Rapide pill on mobile Ascension screens
+                if portrait_asc || compact_asc {
+                    let sp_rect = if portrait_asc {
+                        Rect::new(84.0, 30.0, 74.0, 22.0)
+                    } else {
+                        Rect::new(sw - 252.0, 44.0, 74.0, 22.0)
+                    };
+                    let b_sp_mob = Button::new(
+                        sp_rect,
+                        if settings.fast_scoring { "Rapide" } else { "Lent" },
+                        if settings.fast_scoring {
+                            Color::from_rgba(168, 92, 42, 255)
+                        } else {
+                            Color::from_rgba(48, 92, 138, 255)
+                        },
+                    );
+                    if b_sp_mob.draw_and_check() && !input_blocked {
+                        settings.fast_scoring = !settings.fast_scoring;
+                        sounds.play_ui_click();
+                        save::save_state(&settings, sounds.enabled, &meta);
+                    }
+                }
+
+                // Personified Boss Portrait Panel on left flank (wide desktop) or compact HP banner (mobile/narrow)
                 if let Some(boss) = ascension.boss {
                     if show_boss_side {
                         draw_boss_side_panel(&assets, boss, &ascension, top_h, bottom_h, t_now);
@@ -5116,6 +5669,7 @@ async fn main() {
                         let bx = 8.0;
                         let by = top_h + 3.0;
                         let bh = boss_strip_h - 6.0;
+                        let b_rect = Rect::new(bx, by, banner_w, bh);
                         draw_rectangle(bx, by, banner_w, bh, Color::from_rgba(98, 22, 22, 242));
                         draw_rectangle_lines(bx, by, banner_w, bh, 2.0, boss.aura_color());
                         assets.draw_boss_emblem(
@@ -5126,10 +5680,34 @@ async fn main() {
                         draw_text(
                             &b_txt,
                             bx + bh + 8.0,
-                            by + bh * 0.68,
-                            if portrait_asc { 15.0 } else { 16.0 },
+                            by + bh * 0.56,
+                            if portrait_asc { 14.0 } else { 15.0 },
                             Color::from_rgba(255, 238, 212, 255),
                         );
+                        // Inline Boss HP bar along bottom edge of strip
+                        let hp_ratio = (1.0 - (ascension.displayed_score / ascension.target.max(1) as f64)).clamp(0.0, 1.0) as f32;
+                        draw_rectangle(bx + bh + 8.0, by + bh - 8.0, (banner_w - bh - 18.0).max(40.0), 5.0, Color::from_rgba(32, 12, 12, 235));
+                        draw_rectangle(
+                            bx + bh + 8.0,
+                            by + bh - 8.0,
+                            (banner_w - bh - 18.0).max(40.0) * hp_ratio,
+                            5.0,
+                            if ascension.boss_phase2_triggered {
+                                Color::from_rgba(255, 86, 56, 255)
+                            } else {
+                                boss.aura_color()
+                            },
+                        );
+                        if !input_blocked && b_rect.contains(Vec2::new(mx, my)) {
+                            pending_tooltip = Some((
+                                bx + banner_w * 0.5,
+                                by + bh + 4.0,
+                                format!("{} - {}", boss.persona_name(), boss.persona_role()),
+                                boss.title().to_string(),
+                                format!("{}  {}", boss.description(), boss.taunt_intro()),
+                                boss.aura_color(),
+                            ));
+                        }
                     }
                 }
 
@@ -5322,7 +5900,7 @@ async fn main() {
                                 let jade_rem = architect_board.active_jade_count();
                                 let bag_j = ascension.bag.joker_count();
                                 let (_base, mult, total, coins_gained, penalty, speed_ok, forge_hit) =
-                                    ascension.score_move(&mv, jade_rem, res.same_suit_neighbors as i64, bag_j);
+                                    ascension.score_move(&mv, jade_rem, res.same_suit_neighbors as i64, bag_j, &meta);
                                 if forge_hit {
                                     let _ = architect_board.transform_hand_tiles(TileMaterial::Gold, 1);
                                 }
@@ -5513,7 +6091,7 @@ async fn main() {
                                             let jade_rem = board.active_jade_count();
                                             let bag_j = ascension.bag.joker_count();
                                             let (_base, mult, total, coins_gained, penalty, speed_ok, forge_hit) =
-                                                ascension.score_move(&mv, jade_rem, 0, bag_j);
+                                                ascension.score_move(&mv, jade_rem, 0, bag_j, &meta);
                                             if forge_hit {
                                                 let changed = board.transform_free_tiles(TileMaterial::Gold, 1, None);
                                                 for gp in changed {
@@ -5779,7 +6357,7 @@ async fn main() {
                                             let jade_rem = board.active_jade_count();
                                             let bag_j = ascension.bag.joker_count();
                                             let (_b, _m, total, _cg, _pen, speed_ok, forge_hit) =
-                                                ascension.score_move(&mv, jade_rem, 0, bag_j);
+                                                ascension.score_move(&mv, jade_rem, 0, bag_j, &meta);
                                             if forge_hit {
                                                 let _ = board.transform_free_tiles(TileMaterial::Gold, 1, None);
                                             }
@@ -5849,11 +6427,84 @@ async fn main() {
                                     "FORGE : +6 Pieces (max) !".to_string()
                                 }
                             }
+                            SpellKind::OndeDeChoc => {
+                                if !is_architect {
+                                    ascension.combo_mult += 2;
+                                    let mut cleared_pts = 0i64;
+                                    let mut hits = 0usize;
+                                    for _ in 0..2 {
+                                        if let Some((a, b)) = board.best_free_pair_ext(mirror_on, vortex_on, jokers_disabled) {
+                                            if let Some(mv) = board.remove_pair_ext(a, b, mirror_on, vortex_on, trio_on, jokers_disabled) {
+                                                let jade_rem = board.active_jade_count();
+                                                let bag_j = ascension.bag.joker_count();
+                                                let (_b, _m, tot, _cg, _pen, _sp, _fh) =
+                                                    ascension.score_move(&mv, jade_rem, 0, bag_j, &meta);
+                                                cleared_pts += tot;
+                                                hits += 1;
+                                            }
+                                        }
+                                    }
+                                    selected = None;
+                                    hint_pair = None;
+                                    format!("ONDE DE CHOC ({hits} paires) : +{cleared_pts} !")
+                                } else {
+                                    ascension.combo_mult += 2;
+                                    ascension.score += 360;
+                                    "ONDE DE CHOC : +360 pts !".to_string()
+                                }
+                            }
+                            SpellKind::VoeuImperial => {
+                                ascension.voeu_double_talismans = true;
+                                "VOEU IMPERIAL : Talismans x2 !".to_string()
+                            }
                         };
                         meta.best_coins = meta.best_coins.max(ascension.coins);
                         collect_new_unlocks(&before_u, &meta, &mut pending_unlock_recap, &mut unlock_banner);
                         save::save_state(&settings, sounds.enabled, &meta);
                         floating_texts.push(FloatingText::new(cast_msg, sw * 0.5, sh * 0.34, sp.accent(), 28.0));
+                    }
+                }
+
+                // Live Step-by-Step Calculation Stage Banner (Mode Lent / Rapide)
+                draw_calc_stage_banner(
+                    &ascension,
+                    settings.fast_scoring,
+                    sw,
+                    top_h + boss_strip_h + 6.0,
+                    portrait_asc || compact_asc,
+                );
+
+                // Dramatic Boss Entrance Banner (1.8s when entering Round 3)
+                if let Some(boss) = ascension.boss {
+                    if ascension.boss_intro_timer > 0.0 && !input_blocked {
+                        let a = (ascension.boss_intro_timer / 0.5).clamp(0.0, 1.0);
+                        let bw = (sw - 40.0).min(640.0);
+                        let bh = 112.0;
+                        let bx = (sw - bw) * 0.5;
+                        let by = (sh - bh) * 0.42;
+                        draw_rectangle(bx, by, bw, bh, Color::new(0.18, 0.04, 0.04, 0.94 * a));
+                        draw_rectangle_lines(bx, by, bw, bh, 3.5, Color::new(boss.aura_color().r, boss.aura_color().g, boss.aura_color().b, a));
+                        assets.draw_boss_emblem(
+                            MetaProgress::boss_id(boss),
+                            Rect::new(bx + 18.0, by + 20.0, 72.0, 72.0),
+                            Color::new(1.0, 1.0, 1.0, a),
+                        );
+                        draw_text(
+                            &format!("BOSS : {}", boss.persona_name()),
+                            bx + 106.0,
+                            by + 44.0,
+                            if portrait_asc { 24.0 } else { 30.0 },
+                            Color::new(1.0, 0.86, 0.42, a),
+                        );
+                        draw_wrapped_text(
+                            &boss.description(),
+                            bx + 106.0,
+                            by + 74.0,
+                            bw - 122.0,
+                            if portrait_asc { 16.0 } else { 19.0 },
+                            22.0,
+                            Color::new(1.0, 0.92, 0.86, a),
+                        );
                     }
                 }
 
@@ -6367,7 +7018,7 @@ async fn main() {
                     tray_gap,
                     !input_blocked,
                     true,
-                    false,
+                    0,
                     &mut drag_talisman,
                     &mut drag_seal,
                     &mut flying_tokens,
@@ -6606,20 +7257,36 @@ async fn main() {
                 }
             }
             ActiveModal::Collection => {
-                if draw_collection_modal(
+                let c_act = draw_collection_modal(
                     &assets,
                     &meta,
                     &mut collection_tab,
                     &mut talisman_filter,
                     &mut collection_page,
                     &mut selected_collection_item,
-                ) {
+                );
+                if let Some(ef) = c_act.preview_effect {
+                    trigger_score_climax(
+                        ef,
+                        sw,
+                        sh,
+                        &sounds,
+                        &mut screen_shake,
+                        &mut shockwaves,
+                        &mut particles,
+                        &mut floating_texts,
+                        &mut score_climax,
+                    );
+                }
+                if c_act.close {
                     sounds.play_ui_click();
                     selected_collection_item = None;
                     modal = ActiveModal::None;
                 }
             }
         }
+
+        draw_score_climax(&mut score_climax, sw, sh, dt);
 
         // Crisp live top-center golden Unlock notification toast
         if let Some((ref msg, life)) = unlock_banner {
@@ -6671,5 +7338,48 @@ async fn main() {
         draw_version_watermark(sw, sh, state, layout);
 
         next_frame().await;
+    }
+}
+
+#[cfg(test)]
+mod balance_tests {
+    use super::*;
+
+    #[test]
+    fn ascension_targets_strictly_increase() {
+        let mut prev = 0i64;
+        for act in 1..=6 {
+            for round in 1..=3 {
+                let t = AscensionRun::target_for_round(act, round);
+                assert!(t > prev, "target ({act},{round})={t} should exceed {prev}");
+                prev = t;
+            }
+        }
+    }
+
+    #[test]
+    fn score_effect_tiers_respect_unlocks() {
+        let mut meta = MetaProgress::default();
+        assert_eq!(
+            ScoreEffectTier::for_score(100, &meta),
+            None
+        );
+        assert_eq!(
+            ScoreEffectTier::for_score(500, &meta),
+            Some(ScoreEffectTier::EtincelleBambou)
+        );
+        meta.best_single_move = 1_200;
+        assert_eq!(
+            ScoreEffectTier::for_score(500, &meta),
+            Some(ScoreEffectTier::FlammeOr)
+        );
+        assert_eq!(
+            ScoreEffectTier::for_score(1_100, &meta),
+            Some(ScoreEffectTier::TonnerreJade)
+        );
+        assert_eq!(
+            ScoreEffectTier::for_score(5_000, &meta),
+            Some(ScoreEffectTier::TonnerreJade)
+        );
     }
 }

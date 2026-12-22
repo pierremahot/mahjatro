@@ -49,6 +49,10 @@ fn talisman_key(t: TalismanKind) -> &'static str {
         TalismanKind::VideZen => "VideZen",
         TalismanKind::CoeurDeJade => "CoeurDeJade",
         TalismanKind::CopisteImperial => "CopisteImperial",
+        TalismanKind::HarmonieElements => "HarmonieElements",
+        TalismanKind::EclatDeCristal => "EclatDeCristal",
+        TalismanKind::HorlogeCeleste => "HorlogeCeleste",
+        TalismanKind::MiroirImperial => "MiroirImperial",
     }
 }
 
@@ -83,6 +87,8 @@ fn seal_key(s: RuleSealKind) -> &'static str {
         RuleSealKind::SceauVortex => "SceauVortex",
         RuleSealKind::SceauEternite => "SceauEternite",
         RuleSealKind::SceauForge => "SceauForge",
+        RuleSealKind::SceauResonance => "SceauResonance",
+        RuleSealKind::SceauAurore => "SceauAurore",
     }
 }
 
@@ -115,6 +121,8 @@ fn spell_key(sp: SpellKind) -> &'static str {
         SpellKind::AlignementZen => "AlignementZen",
         SpellKind::BriseBoss => "BriseBoss",
         SpellKind::ForgeAstrale => "ForgeAstrale",
+        SpellKind::OndeDeChoc => "OndeDeChoc",
+        SpellKind::VoeuImperial => "VoeuImperial",
     }
 }
 
@@ -270,6 +278,7 @@ pub fn serialize(settings: &VisualSettings, sound_enabled: bool, meta: &MetaProg
          digit_size={digit}\n\
          large_classic_board={}\n\
          high_contrast_blocked={}\n\
+         fast_scoring={}\n\
          sound_enabled={}\n\
          classic_wins={}\n\
          classic_preset_wins={preset_wins}\n\
@@ -300,6 +309,7 @@ pub fn serialize(settings: &VisualSettings, sound_enabled: bool, meta: &MetaProg
          seen_boss_ids={bosses}\n",
         u8::from(settings.large_classic_board),
         u8::from(settings.high_contrast_blocked),
+        u8::from(settings.fast_scoring),
         u8::from(sound_enabled),
         meta.classic_wins,
         meta.classic_journey_level,
@@ -361,6 +371,10 @@ pub fn deserialize(raw: &str) -> Option<LoadedSave> {
             "high_contrast_blocked" => {
                 recognized_keys += 1;
                 settings.high_contrast_blocked = val == "1";
+            }
+            "fast_scoring" => {
+                recognized_keys += 1;
+                settings.fast_scoring = val == "1";
             }
             "sound_enabled" => {
                 recognized_keys += 1;
@@ -747,6 +761,7 @@ mod tests {
         let mut settings = VisualSettings::default();
         settings.digit_size = DigitSize::ExtraLarge;
         settings.high_contrast_blocked = true;
+        settings.fast_scoring = true;
         let mut meta = MetaProgress::default();
         meta.classic_wins = 7;
         meta.classic_preset_wins[3] = 2;
@@ -775,6 +790,9 @@ mod tests {
         meta.mark_talisman(TalismanKind::DragonEmpereur);
         meta.mark_talisman(TalismanKind::CouronneChaos);
         meta.mark_talisman(TalismanKind::CopisteImperial);
+        meta.mark_talisman(TalismanKind::MiroirImperial);
+        meta.mark_seal(RuleSealKind::SceauResonance);
+        meta.mark_spell(SpellKind::VoeuImperial);
         meta.mark_seal(RuleSealKind::Trio);
         meta.mark_seal(RuleSealKind::SceauVortex);
         meta.mark_spell(SpellKind::EclipseRouge);
@@ -784,6 +802,10 @@ mod tests {
         let raw = serialize(&settings, false, &meta);
         assert!(raw.starts_with("save_version=2\n"));
         assert!(raw.contains("CopisteImperial"));
+        assert!(raw.contains("MiroirImperial"));
+        assert!(raw.contains("SceauResonance"));
+        assert!(raw.contains("VoeuImperial"));
+        assert!(raw.contains("fast_scoring=1"));
         assert!(raw.contains("SceauVortex"));
         assert!(raw.contains("EclipseRouge"));
         assert!(raw.contains("classic_preset_wins_map="));
@@ -793,6 +815,7 @@ mod tests {
         let (s2, snd2, m2) = (loaded.settings, loaded.sound_enabled, loaded.meta);
         assert_eq!(s2.digit_size, DigitSize::ExtraLarge);
         assert!(s2.high_contrast_blocked);
+        assert!(s2.fast_scoring);
         assert!(!snd2);
         assert_eq!(m2.classic_wins, 7);
         assert_eq!(m2.classic_preset_wins[3], 2);
@@ -821,6 +844,9 @@ mod tests {
         assert!(m2.seen_talismans.contains(&TalismanKind::DragonEmpereur));
         assert!(m2.seen_talismans.contains(&TalismanKind::CouronneChaos));
         assert!(m2.seen_talismans.contains(&TalismanKind::CopisteImperial));
+        assert!(m2.seen_talismans.contains(&TalismanKind::MiroirImperial));
+        assert!(m2.seen_seals.contains(&RuleSealKind::SceauResonance));
+        assert!(m2.seen_spells.contains(&SpellKind::VoeuImperial));
         assert!(m2.seen_seals.contains(&RuleSealKind::Trio));
         assert!(m2.seen_seals.contains(&RuleSealKind::SceauVortex));
         assert!(m2.seen_spells.contains(&SpellKind::EclipseRouge));

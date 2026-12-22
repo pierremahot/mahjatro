@@ -66,6 +66,10 @@ pub struct SoundBank {
     tile_clack: Option<Sound>,
     combo_notes: Vec<Option<Sound>>,
     score_ticks: Vec<Option<Sound>>,
+    step_ping_base: Vec<Option<Sound>>,
+    step_ping_xmult: Vec<Option<Sound>>,
+    tier_sfx: Vec<Option<Sound>>,
+    boss_phase2: Option<Sound>,
     big_score: Option<Sound>,
     gong_win: Option<Sound>,
     shuffle: Option<Sound>,
@@ -99,6 +103,9 @@ impl SoundBank {
     pub fn play_pair_classic(&self) {}
     pub fn play_pair_combo(&self, _mult: i32) {}
     pub fn play_score_tick(&self, _step: usize) {}
+    pub fn play_step_ping(&self, _step: usize, _is_xmult: bool) {}
+    pub fn play_score_tier(&self, _tier_idx: usize) {}
+    pub fn play_boss_phase2(&self) {}
     pub fn play_big_score(&self) {}
     pub fn play_gong(&self) {}
     pub fn play_shuffle(&self) {}
@@ -129,6 +136,33 @@ impl SoundBank {
             score_ticks.push(load_wav(synth_score_tick(f, ratio)).await);
         }
 
+        // 10 ascending crisp pings for Mode Lent +Base/+Mult step-by-step calculation
+        let step_base_freqs = [
+            523.25, 587.33, 659.25, 739.99, 880.00, 987.77, 1046.50, 1174.66, 1318.51, 1479.98,
+        ];
+        let mut step_ping_base = Vec::with_capacity(step_base_freqs.len());
+        for &f in &step_base_freqs {
+            step_ping_base.push(load_wav(synth_step_ping_base(f)).await);
+        }
+
+        // 6 ascending resonant power-chord stings for xMult steps
+        let step_x_freqs = [440.00, 523.25, 587.33, 659.25, 783.99, 880.00];
+        let mut step_ping_xmult = Vec::with_capacity(step_x_freqs.len());
+        for &f in &step_x_freqs {
+            step_ping_xmult.push(load_wav(synth_step_ping_xmult(f)).await);
+        }
+
+        // 6 distinct unlockable Score-Tier SFX (Etincelle Bambou -> Eclipse Cosmique)
+        let tier_sfx = vec![
+            load_wav(synth_tier_etincelle_bambou()).await,
+            load_wav(synth_tier_flamme_or()).await,
+            load_wav(synth_tier_tonnerre_jade()).await,
+            load_wav(synth_tier_fureur_dragon()).await,
+            load_wav(synth_tier_supernova_celeste()).await,
+            load_wav(synth_tier_eclipse_cosmique()).await,
+        ];
+        let boss_phase2 = load_wav(synth_boss_phase2()).await;
+
         let big_score = load_wav(synth_big_score_fanfare()).await;
         let gong_win = load_wav(synth_temple_gong()).await;
         let shuffle = load_wav(synth_shuffle()).await;
@@ -151,6 +185,10 @@ impl SoundBank {
             tile_clack,
             combo_notes,
             score_ticks,
+            step_ping_base,
+            step_ping_xmult,
+            tier_sfx,
+            boss_phase2,
             big_score,
             gong_win,
             shuffle,
@@ -247,6 +285,35 @@ impl SoundBank {
         let idx = step.min(self.score_ticks.len() - 1);
         let vol = (0.34 + (idx as f32) * 0.022).min(0.62);
         self.play(&self.score_ticks[idx], vol);
+    }
+
+    pub fn play_step_ping(&self, step: usize, is_xmult: bool) {
+        if is_xmult {
+            if self.step_ping_xmult.is_empty() {
+                return;
+            }
+            let idx = step.min(self.step_ping_xmult.len() - 1);
+            let vol = (0.48 + (idx as f32) * 0.03).min(0.68);
+            self.play(&self.step_ping_xmult[idx], vol);
+        } else {
+            if self.step_ping_base.is_empty() {
+                return;
+            }
+            let idx = step.min(self.step_ping_base.len() - 1);
+            let vol = (0.38 + (idx as f32) * 0.022).min(0.58);
+            self.play(&self.step_ping_base[idx], vol);
+        }
+    }
+
+    pub fn play_score_tier(&self, tier_idx: usize) {
+        if let Some(sfx) = self.tier_sfx.get(tier_idx.min(self.tier_sfx.len().saturating_sub(1))) {
+            let vol = (0.52 + tier_idx as f32 * 0.045).min(0.76);
+            self.play(sfx, vol);
+        }
+    }
+
+    pub fn play_boss_phase2(&self) {
+        self.play(&self.boss_phase2, 0.72);
     }
 
     pub fn play_big_score(&self) {
@@ -1024,6 +1091,231 @@ fn synth_error_thud() -> Vec<f32> {
         let f = 210.0 - 80.0 * (t / dur);
         let s = (TAU * f * t).sin() * (-t * 24.0).exp() * 0.7;
         out.push(s.tanh() * 0.8);
+    }
+    out
+}
+
+#[cfg(any(target_arch = "wasm32", feature = "native-audio"))]
+fn synth_step_ping_base(freq: f32) -> Vec<f32> {
+    let dur = 0.14;
+    let n = (SAMPLE_RATE as f32 * dur) as usize;
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let atk = (t / 0.0025).min(1.0);
+        let s = (TAU * freq * t).sin() * (-t * 24.0).exp() * 0.68
+            + (TAU * freq * 2.0 * t).sin() * (-t * 42.0).exp() * 0.24
+            + (TAU * freq * 3.0 * t).sin() * (-t * 68.0).exp() * 0.10;
+        out.push((s * atk).tanh() * 0.82);
+    }
+    out
+}
+
+#[cfg(any(target_arch = "wasm32", feature = "native-audio"))]
+fn synth_step_ping_xmult(root: f32) -> Vec<f32> {
+    let dur = 0.28;
+    let n = (SAMPLE_RATE as f32 * dur) as usize;
+    let mut out = Vec::with_capacity(n);
+    let freqs = [root, root * 1.498, root * 2.0];
+    for i in 0..n {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let atk = (t / 0.004).min(1.0);
+        let mut s = 0.0f32;
+        for (idx, &f) in freqs.iter().enumerate() {
+            let amp = if idx == 0 { 0.45 } else { 0.30 };
+            s += (TAU * f * t).sin() * (-t * (10.0 + idx as f32 * 4.0)).exp() * amp
+                + (TAU * f * 2.0 * t).sin() * (-t * 22.0).exp() * (amp * 0.25);
+        }
+        out.push((s * atk).tanh() * 0.88);
+    }
+    out
+}
+
+#[cfg(any(target_arch = "wasm32", feature = "native-audio"))]
+fn synth_tier_etincelle_bambou() -> Vec<f32> {
+    // Bright double bamboo woodblock chime
+    let dur = 0.26;
+    let n = (SAMPLE_RATE as f32 * dur) as usize;
+    let mut out = vec![0.0; n];
+    for (off, f) in [(0.0f32, 880.0f32), (0.065, 1174.66)] {
+        let start = (off * SAMPLE_RATE as f32) as usize;
+        for (i, slot) in out.iter_mut().enumerate().skip(start) {
+            let t = (i - start) as f32 / SAMPLE_RATE as f32;
+            let atk = (t / 0.002).min(1.0);
+            *slot += ((TAU * f * t).sin() * (-t * 24.0).exp() * 0.65
+                + (TAU * f * 2.7 * t).sin() * (-t * 58.0).exp() * 0.28)
+                * atk;
+        }
+    }
+    for s in &mut out {
+        *s = s.tanh() * 0.85;
+    }
+    out
+}
+
+#[cfg(any(target_arch = "wasm32", feature = "native-audio"))]
+fn synth_tier_flamme_or() -> Vec<f32> {
+    // Warm bronze bell + golden shimmer harmonics
+    let dur = 0.65;
+    let n = (SAMPLE_RATE as f32 * dur) as usize;
+    let mut out = vec![0.0; n];
+    for (off, f, amp) in [(0.0f32, 587.33f32, 0.55f32), (0.05, 880.0, 0.42), (0.11, 1318.51, 0.36)] {
+        let start = (off * SAMPLE_RATE as f32) as usize;
+        for (i, slot) in out.iter_mut().enumerate().skip(start) {
+            let t = (i - start) as f32 / SAMPLE_RATE as f32;
+            let atk = (t / 0.004).min(1.0);
+            *slot += ((TAU * f * t).sin() * (-t * 5.2).exp()
+                + (TAU * f * 2.02 * t).sin() * (-t * 10.5).exp() * 0.35
+                + (TAU * f * 3.01 * t).sin() * (-t * 18.0).exp() * 0.16)
+                * atk
+                * amp;
+        }
+    }
+    for s in &mut out {
+        *s = s.tanh() * 0.88;
+    }
+    out
+}
+
+#[cfg(any(target_arch = "wasm32", feature = "native-audio"))]
+fn synth_tier_tonnerre_jade() -> Vec<f32> {
+    // Deep taiko drum hit + electric crackle + jade fifth chord
+    let dur = 0.82;
+    let n = (SAMPLE_RATE as f32 * dur) as usize;
+    let mut out = vec![0.0; n];
+    let mut rng = 0x7A1E_5501u32;
+    let mut phase = 0.0f32;
+    for (i, slot) in out.iter_mut().enumerate() {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let f = 68.0 + 135.0 * (-t * 22.0).exp();
+        phase += TAU * f / SAMPLE_RATE as f32;
+        let taiko = phase.sin() * (-t * 6.0).exp() * 0.72;
+        let crackle = noise_sample(&mut rng) * (-t * 36.0).exp() * 0.32;
+        let chord = ((TAU * 369.99 * t).sin() * 0.25 + (TAU * 554.37 * t).sin() * 0.22)
+            * (-t * 4.5).exp()
+            * (t / 0.02).min(1.0);
+        *slot = (taiko + crackle + chord).tanh() * 0.90;
+    }
+    out
+}
+
+#[cfg(any(target_arch = "wasm32", feature = "native-audio"))]
+fn synth_tier_fureur_dragon() -> Vec<f32> {
+    // Rapid 5-note ascending guzheng arpeggio + brassy gong accent
+    let dur = 1.05;
+    let n = (SAMPLE_RATE as f32 * dur) as usize;
+    let mut out = vec![0.0; n];
+    let notes = [587.33f32, 739.99, 880.0, 1174.66, 1479.98];
+    for (idx, &f) in notes.iter().enumerate() {
+        let start = ((idx as f32 * 0.055) * SAMPLE_RATE as f32) as usize;
+        for (i, slot) in out.iter_mut().enumerate().skip(start) {
+            let t = (i - start) as f32 / SAMPLE_RATE as f32;
+            let atk = (t / 0.002).min(1.0);
+            *slot += ((TAU * f * t).sin() * (-t * 5.0).exp() * 0.42
+                + (TAU * f * 2.0 * t).sin() * (-t * 9.5).exp() * 0.22)
+                * atk;
+        }
+    }
+    // Brassy gong hit at 0.24s
+    let gs = (0.24 * SAMPLE_RATE as f32) as usize;
+    for (i, slot) in out.iter_mut().enumerate().skip(gs) {
+        let t = (i - gs) as f32 / SAMPLE_RATE as f32;
+        let atk = (t / 0.008).min(1.0);
+        *slot += ((TAU * 196.0 * t).sin() * 0.42
+            + (TAU * 293.66 * t).sin() * 0.24
+            + (TAU * 415.0 * t).sin() * 0.16)
+            * (-t * 3.0).exp()
+            * atk;
+    }
+    for s in &mut out {
+        *s = s.tanh() * 0.90;
+    }
+    out
+}
+
+#[cfg(any(target_arch = "wasm32", feature = "native-audio"))]
+fn synth_tier_supernova_celeste() -> Vec<f32> {
+    // Shimmering crystalline major-9th harmonic choir + sparkling burst
+    let dur = 1.25;
+    let n = (SAMPLE_RATE as f32 * dur) as usize;
+    let mut out = vec![0.0; n];
+    let freqs = [587.33f32, 739.99, 880.0, 1108.73, 1318.51, 1760.0];
+    for (idx, &f) in freqs.iter().enumerate() {
+        let start = ((idx as f32 * 0.04) * SAMPLE_RATE as f32) as usize;
+        for (i, slot) in out.iter_mut().enumerate().skip(start) {
+            let t = (i - start) as f32 / SAMPLE_RATE as f32;
+            let atk = (t / 0.012).min(1.0);
+            let shimmer = 1.0 + 0.005 * (TAU * 6.5 * t).sin();
+            *slot += ((TAU * f * shimmer * t).sin() * 0.28
+                + (TAU * f * 2.0 * t).sin() * 0.11 * (-t * 6.0).exp())
+                * (-t * 2.8).exp()
+                * atk;
+        }
+    }
+    for s in &mut out {
+        *s = s.tanh() * 0.90;
+    }
+    out
+}
+
+#[cfg(any(target_arch = "wasm32", feature = "native-audio"))]
+fn synth_tier_eclipse_cosmique() -> Vec<f32> {
+    // Deep imperial temple gong + sub-bass boom + celestial ascending cascade
+    let dur = 1.55;
+    let n = (SAMPLE_RATE as f32 * dur) as usize;
+    let mut out = vec![0.0; n];
+    let mut phase = 0.0f32;
+    for (i, slot) in out.iter_mut().enumerate() {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let sub_f = 52.0 + 68.0 * (-t * 14.0).exp();
+        phase += TAU * sub_f / SAMPLE_RATE as f32;
+        let gong = (phase.sin() * 0.52
+            + (TAU * 110.0 * t).sin() * 0.30
+            + (TAU * 165.4 * t).sin() * 0.22
+            + (TAU * 233.1 * t).sin() * 0.16)
+            * (-t * 1.9).exp()
+            * (t / 0.01).min(1.0);
+        *slot += gong;
+    }
+    let cascade = [587.33f32, 739.99, 880.0, 1174.66, 1318.51, 1479.98, 1760.0, 2349.32];
+    for (idx, &f) in cascade.iter().enumerate() {
+        let start = ((0.12 + idx as f32 * 0.06) * SAMPLE_RATE as f32) as usize;
+        for (i, slot) in out.iter_mut().enumerate().skip(start) {
+            let t = (i - start) as f32 / SAMPLE_RATE as f32;
+            let atk = (t / 0.005).min(1.0);
+            *slot += (TAU * f * t).sin() * (-t * 4.2).exp() * atk * 0.22;
+        }
+    }
+    for s in &mut out {
+        *s = s.tanh() * 0.92;
+    }
+    out
+}
+
+#[cfg(any(target_arch = "wasm32", feature = "native-audio"))]
+fn synth_boss_phase2() -> Vec<f32> {
+    // Dramatic low taiko double-hit + dissonant gong swell
+    let dur = 0.95;
+    let n = (SAMPLE_RATE as f32 * dur) as usize;
+    let mut out = vec![0.0; n];
+    for off in [0.0f32, 0.14f32] {
+        let start = (off * SAMPLE_RATE as f32) as usize;
+        let mut phase = 0.0f32;
+        for (i, slot) in out.iter_mut().enumerate().skip(start) {
+            let t = (i - start) as f32 / SAMPLE_RATE as f32;
+            let f = 58.0 + 120.0 * (-t * 24.0).exp();
+            phase += TAU * f / SAMPLE_RATE as f32;
+            *slot += phase.sin() * (-t * 5.8).exp() * 0.56;
+        }
+    }
+    for (i, slot) in out.iter_mut().enumerate() {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let swell = (t / 0.14).min(1.0) * (-t * 2.5).exp();
+        *slot += ((TAU * 138.59 * t).sin() * 0.26
+            + (TAU * 146.83 * t).sin() * 0.22
+            + (TAU * 207.65 * t).sin() * 0.18)
+            * swell;
+        *slot = slot.tanh() * 0.90;
     }
     out
 }
