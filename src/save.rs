@@ -310,6 +310,7 @@ fn deserialize(raw: &str) -> (VisualSettings, bool, MetaProgress) {
 }
 
 #[cfg(target_arch = "wasm32")]
+#[link(wasm_import_module = "env")]
 unsafe extern "C" {
     fn mahjatro_save(ptr: *const u8, len: usize);
     fn mahjatro_load(ptr: *mut u8, max_len: usize) -> usize;
