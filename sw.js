@@ -1,4 +1,4 @@
-const CACHE_NAME = "mahjatro-v12";
+const CACHE_NAME = "mahjatro-v16";
 const ASSETS = [
   "./",
   "./index.html",
@@ -26,8 +26,14 @@ self.addEventListener("activate", (event) => {
   self.clients.claim();
 });
 
+self.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "SKIP_WAITING") {
+    self.skipWaiting();
+  }
+});
+
 // Network-First with Cache fallback so updates appear immediately on reload
-// while keeping full offline PWA capability.
+// while keeping full offline PWA capability. Never touches localStorage.
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") {
     return;

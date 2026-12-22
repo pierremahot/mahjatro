@@ -77,39 +77,55 @@ impl TileAssets {
     }
 
     pub fn draw_talisman_emblem(&self, id: usize, dest: Rect, tint: Color) {
-        let col = (id % 5) as f32;
-        let row = ((id / 5) % 4) as f32;
-        let cw = self.sheet_talismans.width() / 5.0;
-        let ch = self.sheet_talismans.height() / 4.0;
-        draw_texture_ex(
-            &self.sheet_talismans,
-            dest.x,
-            dest.y,
-            tint,
-            DrawTextureParams {
-                dest_size: Some(vec2(dest.w, dest.h)),
-                source: Some(Rect::new(col * cw, row * ch, cw, ch)),
-                ..Default::default()
-            },
-        );
+        if id < 20 {
+            let col = (id % 5) as f32;
+            let row = ((id / 5) % 4) as f32;
+            let cw = self.sheet_talismans.width() / 5.0;
+            let ch = self.sheet_talismans.height() / 4.0;
+            draw_texture_ex(
+                &self.sheet_talismans,
+                dest.x,
+                dest.y,
+                tint,
+                DrawTextureParams {
+                    dest_size: Some(vec2(dest.w, dest.h)),
+                    source: Some(Rect::new(col * cw, row * ch, cw, ch)),
+                    ..Default::default()
+                },
+            );
+        } else {
+            draw_extended_talisman_emblem(id, dest, tint);
+        }
     }
 
     pub fn draw_seal_emblem(&self, id: usize, dest: Rect, tint: Color) {
-        let col = (id % 4) as f32;
-        let row = ((id / 4) % 2) as f32;
-        let cw = self.sheet_seals.width() / 4.0;
-        let ch = self.sheet_seals.height() / 2.0;
-        draw_texture_ex(
-            &self.sheet_seals,
-            dest.x,
-            dest.y,
-            tint,
-            DrawTextureParams {
-                dest_size: Some(vec2(dest.w, dest.h)),
-                source: Some(Rect::new(col * cw, row * ch, cw, ch)),
-                ..Default::default()
-            },
-        );
+        if id < 8 {
+            let col = (id % 4) as f32;
+            let row = ((id / 4) % 2) as f32;
+            let cw = self.sheet_seals.width() / 4.0;
+            let ch = self.sheet_seals.height() / 2.0;
+            draw_texture_ex(
+                &self.sheet_seals,
+                dest.x,
+                dest.y,
+                tint,
+                DrawTextureParams {
+                    dest_size: Some(vec2(dest.w, dest.h)),
+                    source: Some(Rect::new(col * cw, row * ch, cw, ch)),
+                    ..Default::default()
+                },
+            );
+        } else {
+            draw_extended_seal_emblem(id, dest, tint);
+        }
+    }
+
+    pub fn draw_spell_emblem(&self, id: usize, dest: Rect, tint: Color) {
+        draw_spell_vector_emblem(id, dest, tint);
+    }
+
+    pub fn draw_crest_emblem(&self, dest: Rect, tint: Color) {
+        draw_imperial_crest(dest, tint);
     }
 
     pub fn draw_boss_emblem(&self, boss_id: u8, dest: Rect, tint: Color) {
@@ -1077,32 +1093,37 @@ pub fn draw_power_tile_25d(
                 _ => "I",
             }
         };
-        let pill_w = if tag.len() >= 3 { 20.0 } else { 15.0 };
+        let pill_w = if tag.len() >= 3 { 24.0 } else { 18.0 };
         let px = dx + face_w - pill_w - 2.0;
         let py = dy + 2.0;
-        draw_rectangle(px, py, pill_w, 12.0, rarity_col);
+        draw_rectangle(px, py, pill_w, 15.0, rarity_col);
         draw_text(
             tag,
-            px + 2.5,
-            py + 10.0,
-            11.0,
+            px + 3.0,
+            py + 12.5,
+            14.0,
             Color::from_rgba(18, 18, 18, 255),
         );
     }
 
     // Readable bottom effect pill
     if !badge_text.is_empty() && face_w >= 38.0 {
-        let b_fs = (face_w * 0.21).clamp(9.0, 12.0);
+        let mut b_fs = (face_w * 0.28).clamp(11.0, 15.0);
+        while b_fs > 10.0
+            && measure_text(badge_text, None, b_fs as u16, 1.0).width > face_w - 4.0
+        {
+            b_fs -= 1.0;
+        }
         let bd = measure_text(badge_text, None, b_fs as u16, 1.0);
         let bw = (bd.width + 6.0).min(face_w - 2.0);
-        let bh = b_fs + 3.0;
+        let bh = b_fs + 4.0;
         let bx = dx + (face_w - bw) * 0.5;
-        let by = dy + face_h - bh - 1.5;
-        draw_rectangle(bx, by, bw, bh, Color::from_rgba(14, 24, 20, 228));
+        let by = dy + face_h - bh - 1.0;
+        draw_rectangle(bx, by, bw, bh, Color::from_rgba(14, 24, 20, 232));
         draw_text(
             badge_text,
             bx + (bw - bd.width) * 0.5,
-            by + bh - 2.5,
+            by + bh - 3.0,
             b_fs,
             Color::from_rgba(255, 228, 118, 255),
         );
@@ -1112,4 +1133,480 @@ pub fn draw_power_tile_25d(
         draw_line(dx + 4.0, dy + 4.0, dx + face_w - 4.0, dy + face_h - 4.0, 2.5, RED);
         draw_line(dx + face_w - 4.0, dy + 4.0, dx + 4.0, dy + face_h - 4.0, 2.5, RED);
     }
+}
+
+/// Renders an arcane 2.5D Mahjong Spell tile (consumable active powers)
+/// used in the right-flank Spell Dock, Shop cards, Codex, and Unlock Recap.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_spell_tile_25d(
+    assets: &TileAssets,
+    dest: Rect,
+    rarity_col: Color,
+    spell_id: usize,
+    badge_text: &str,
+    pop: f32,
+    hovered: bool,
+    disabled: bool,
+) {
+    let lift = pop * 10.0;
+    let scale = 1.0 + pop * 0.14 + if hovered && !disabled { 0.06 } else { 0.0 };
+    let dw = dest.w * scale;
+    let dh = dest.h * scale;
+    let dx = dest.x - (dw - dest.w) * 0.5;
+    let dy = dest.y - (dh - dest.h) * 0.5 - lift;
+
+    if pop > 0.05 || (hovered && !disabled) {
+        let glow = if pop > 0.05 {
+            Color::new(0.62, 0.78, 1.0, (0.50 + pop * 0.45).clamp(0.0, 0.95))
+        } else {
+            Color::new(rarity_col.r, rarity_col.g, rarity_col.b, 0.92)
+        };
+        draw_rectangle_lines(
+            dx - 2.5,
+            dy - 2.5,
+            dw + 5.0,
+            dh + 5.0,
+            if pop > 0.05 { 3.5 } else { 2.8 },
+            glow,
+        );
+    }
+
+    let tile_tint = if disabled {
+        Color::from_rgba(142, 144, 158, 210)
+    } else {
+        Color::from_rgba(222, 228, 252, 255)
+    };
+
+    draw_texture_ex(
+        &assets.tile_blank,
+        dx,
+        dy,
+        tile_tint,
+        DrawTextureParams {
+            dest_size: Some(vec2(dw, dh)),
+            ..Default::default()
+        },
+    );
+
+    let face_w = dw * TILE_FACE_W_RATIO;
+    let face_h = dh * TILE_FACE_H_RATIO;
+    let art_tint = if disabled {
+        Color::from_rgba(140, 140, 155, 190)
+    } else {
+        WHITE
+    };
+
+    // Subtle arcane indigo frame inside the tile face
+    draw_rectangle_lines(
+        dx + 2.5,
+        dy + 2.5,
+        face_w - 5.0,
+        face_h - 5.0,
+        1.6,
+        Color::new(rarity_col.r, rarity_col.g, rarity_col.b, if disabled { 0.35 } else { 0.75 }),
+    );
+
+    // Centered vector spell emblem
+    let art_sz = (face_w * 0.80).min(face_h * 0.66);
+    let art_rect = Rect::new(
+        dx + (face_w - art_sz) * 0.5,
+        dy + (face_h - art_sz) * 0.42,
+        art_sz,
+        art_sz,
+    );
+    assets.draw_spell_emblem(spell_id, art_rect, art_tint);
+
+    // Top-right "ARC" pill
+    if face_w >= 34.0 {
+        let tag = "ARC";
+        let pill_w = 27.0;
+        let px = dx + face_w - pill_w - 2.0;
+        let py = dy + 2.0;
+        draw_rectangle(px, py, pill_w, 14.0, rarity_col);
+        draw_text(tag, px + 3.0, py + 11.5, 12.0, Color::from_rgba(16, 18, 26, 255));
+    }
+
+    // Auto-fitting bottom effect pill
+    if !badge_text.is_empty() && face_w >= 38.0 {
+        let mut b_fs = (face_w * 0.27).clamp(11.0, 15.0);
+        while b_fs > 10.0
+            && measure_text(badge_text, None, b_fs as u16, 1.0).width > face_w - 4.0
+        {
+            b_fs -= 1.0;
+        }
+        let bd = measure_text(badge_text, None, b_fs as u16, 1.0);
+        let bw = (bd.width + 6.0).min(face_w - 2.0);
+        let bh = b_fs + 4.0;
+        let bx = dx + (face_w - bw) * 0.5;
+        let by = dy + face_h - bh - 1.5;
+        draw_rectangle(bx, by, bw, bh, Color::from_rgba(18, 20, 42, 238));
+        draw_text(
+            badge_text,
+            bx + (bw - bd.width) * 0.5,
+            by + bh - 3.0,
+            b_fs,
+            Color::from_rgba(182, 224, 255, 255),
+        );
+    }
+}
+
+fn tint_mul(c: Color, tint: Color) -> Color {
+    Color::new(c.r * tint.r, c.g * tint.g, c.b * tint.b, c.a * tint.a)
+}
+
+fn draw_star(cx: f32, cy: f32, outer_r: f32, inner_r: f32, points: usize, rot: f32, col: Color) {
+    let total = points * 2;
+    let step = std::f32::consts::TAU / total as f32;
+    let center = vec2(cx, cy);
+    for i in 0..total {
+        let r0 = if i % 2 == 0 { outer_r } else { inner_r };
+        let r1 = if (i + 1) % 2 == 0 { outer_r } else { inner_r };
+        let a0 = rot + i as f32 * step;
+        let a1 = rot + (i + 1) as f32 * step;
+        draw_triangle(
+            center,
+            vec2(cx + a0.cos() * r0, cy + a0.sin() * r0),
+            vec2(cx + a1.cos() * r1, cy + a1.sin() * r1),
+            col,
+        );
+    }
+}
+
+fn draw_arc_stroke(cx: f32, cy: f32, radius: f32, start_ang: f32, end_ang: f32, thick: f32, col: Color) {
+    let segs = 20;
+    let mut prev = vec2(cx + start_ang.cos() * radius, cy + start_ang.sin() * radius);
+    for i in 1..=segs {
+        let t = i as f32 / segs as f32;
+        let a = start_ang + (end_ang - start_ang) * t;
+        let next = vec2(cx + a.cos() * radius, cy + a.sin() * radius);
+        draw_line(prev.x, prev.y, next.x, next.y, thick, col);
+        prev = next;
+    }
+}
+
+fn draw_extended_talisman_emblem(id: usize, dest: Rect, tint: Color) {
+    let cx = dest.x + dest.w * 0.5;
+    let cy = dest.y + dest.h * 0.5;
+    let s = dest.w.min(dest.h);
+    let tc = |r: u8, g: u8, b: u8| tint_mul(Color::from_rgba(r, g, b, 255), tint);
+    let gold = tc(232, 184, 52);
+    let gold_hi = tc(255, 232, 132);
+    let jade = tc(34, 168, 102);
+    let jade_dk = tc(18, 96, 62);
+    let ink = tc(32, 30, 34);
+    let indigo = tc(68, 72, 198);
+    let cyan = tc(72, 222, 228);
+
+    match id {
+        20 => {
+            // Pic du Nuage: jade mountain peaks + golden clouds
+            draw_triangle(
+                vec2(cx - s * 0.42, cy + s * 0.28),
+                vec2(cx - s * 0.08, cy - s * 0.30),
+                vec2(cx + s * 0.24, cy + s * 0.28),
+                jade_dk,
+            );
+            draw_triangle(
+                vec2(cx - s * 0.14, cy + s * 0.30),
+                vec2(cx + s * 0.14, cy - s * 0.38),
+                vec2(cx + s * 0.44, cy + s * 0.30),
+                jade,
+            );
+            draw_triangle(
+                vec2(cx + s * 0.04, cy - s * 0.16),
+                vec2(cx + s * 0.14, cy - s * 0.38),
+                vec2(cx + s * 0.24, cy - s * 0.16),
+                tc(246, 248, 242),
+            );
+            draw_circle(cx - s * 0.22, cy + s * 0.24, s * 0.13, gold_hi);
+            draw_circle(cx - s * 0.06, cy + s * 0.20, s * 0.14, tc(255, 252, 240));
+            draw_circle(cx + s * 0.14, cy + s * 0.25, s * 0.13, gold_hi);
+            draw_circle(cx + s * 0.28, cy + s * 0.28, s * 0.11, tc(255, 252, 240));
+        }
+        21 => {
+            // Sagesse Impaire: golden scroll + 3 bright stars
+            draw_rectangle(cx - s * 0.30, cy - s * 0.28, s * 0.60, s * 0.56, tc(246, 224, 152));
+            draw_rectangle_lines(cx - s * 0.30, cy - s * 0.28, s * 0.60, s * 0.56, 2.0, tc(142, 92, 24));
+            draw_rectangle(cx - s * 0.38, cy - s * 0.34, s * 0.76, s * 0.11, tc(164, 52, 42));
+            draw_rectangle(cx - s * 0.38, cy + s * 0.23, s * 0.76, s * 0.11, tc(164, 52, 42));
+            draw_star(cx, cy - s * 0.09, s * 0.10, s * 0.045, 5, -1.57, tc(214, 128, 16));
+            draw_star(cx - s * 0.15, cy + s * 0.09, s * 0.09, s * 0.04, 5, -1.57, tc(214, 128, 16));
+            draw_star(cx + s * 0.15, cy + s * 0.09, s * 0.09, s * 0.04, 5, -1.57, tc(214, 128, 16));
+        }
+        22 => {
+            // Prisme Yin-Yang: rainbow faceted diamond + yin-yang twin dots
+            draw_triangle(vec2(cx, cy - s * 0.42), vec2(cx - s * 0.36, cy), vec2(cx, cy), tc(232, 82, 138));
+            draw_triangle(vec2(cx, cy - s * 0.42), vec2(cx + s * 0.36, cy), vec2(cx, cy), tc(68, 198, 232));
+            draw_triangle(vec2(cx, cy + s * 0.42), vec2(cx - s * 0.36, cy), vec2(cx, cy), tc(248, 206, 62));
+            draw_triangle(vec2(cx, cy + s * 0.42), vec2(cx + s * 0.36, cy), vec2(cx, cy), tc(138, 86, 224));
+            draw_poly_lines(cx, cy, 4, s * 0.42, 0.0, 2.2, gold_hi);
+            draw_circle(cx, cy, s * 0.16, tc(248, 246, 240));
+            draw_circle(cx, cy - s * 0.07, s * 0.055, ink);
+            draw_circle(cx, cy + s * 0.07, s * 0.055, gold);
+        }
+        23 => {
+            // Encre Eternelle: dark inkstone + golden calligraphy brush
+            draw_ellipse(cx, cy + s * 0.22, s * 0.36, s * 0.18, 0.0, ink);
+            draw_ellipse_lines(cx, cy + s * 0.22, s * 0.36, s * 0.18, 0.0, 2.0, gold);
+            draw_ellipse(cx, cy + s * 0.20, s * 0.24, s * 0.10, 0.0, tc(42, 54, 78));
+            draw_line(cx - s * 0.16, cy + s * 0.16, cx + s * 0.26, cy - s * 0.36, s * 0.10, tc(128, 72, 28));
+            draw_line(cx - s * 0.14, cy + s * 0.14, cx + s * 0.26, cy - s * 0.36, s * 0.04, gold);
+            draw_triangle(
+                vec2(cx - s * 0.22, cy + s * 0.24),
+                vec2(cx - s * 0.18, cy + s * 0.06),
+                vec2(cx - s * 0.06, cy + s * 0.18),
+                gold_hi,
+            );
+        }
+        24 => {
+            // Fourneau d'Or: bronze-gold cauldron + roaring amber flame
+            draw_triangle(
+                vec2(cx - s * 0.22, cy + s * 0.02),
+                vec2(cx, cy - s * 0.42),
+                vec2(cx + s * 0.22, cy + s * 0.02),
+                tc(238, 108, 32),
+            );
+            draw_triangle(
+                vec2(cx - s * 0.12, cy + s * 0.04),
+                vec2(cx, cy - s * 0.26),
+                vec2(cx + s * 0.12, cy + s * 0.04),
+                gold_hi,
+            );
+            draw_ellipse(cx, cy + s * 0.14, s * 0.34, s * 0.22, 0.0, tc(176, 114, 34));
+            draw_ellipse_lines(cx, cy + s * 0.14, s * 0.34, s * 0.22, 0.0, 2.2, gold_hi);
+            draw_rectangle(cx - s * 0.38, cy - s * 0.02, s * 0.76, s * 0.10, tc(132, 78, 22));
+            draw_circle(cx - s * 0.20, cy + s * 0.34, s * 0.07, tc(112, 68, 20));
+            draw_circle(cx + s * 0.20, cy + s * 0.34, s * 0.07, tc(112, 68, 20));
+        }
+        25 => {
+            // Grimoire Arcane: open indigo book + floating golden rune
+            draw_triangle(
+                vec2(cx, cy + s * 0.26),
+                vec2(cx - s * 0.40, cy + s * 0.10),
+                vec2(cx - s * 0.34, cy - s * 0.22),
+                indigo,
+            );
+            draw_triangle(
+                vec2(cx, cy + s * 0.26),
+                vec2(cx + s * 0.40, cy + s * 0.10),
+                vec2(cx + s * 0.34, cy - s * 0.22),
+                indigo,
+            );
+            draw_rectangle(cx - s * 0.30, cy - s * 0.10, s * 0.28, s * 0.28, tc(246, 242, 228));
+            draw_rectangle(cx + s * 0.02, cy - s * 0.10, s * 0.28, s * 0.28, tc(238, 234, 218));
+            draw_line(cx, cy - s * 0.12, cx, cy + s * 0.28, 2.5, gold);
+            draw_star(cx, cy - s * 0.26, s * 0.16, s * 0.07, 4, 0.78, gold_hi);
+        }
+        26 => {
+            // Catalyseur Runique: glowing orb + tilted golden orbit
+            draw_ellipse_lines(cx, cy, s * 0.42, s * 0.16, -0.35, 2.8, gold);
+            draw_circle(cx, cy, s * 0.24, indigo);
+            draw_circle(cx, cy, s * 0.19, cyan);
+            draw_circle(cx - s * 0.06, cy - s * 0.06, s * 0.07, tc(236, 252, 255));
+            draw_arc_stroke(cx, cy, s * 0.34, 0.2, 2.4, 2.2, gold_hi);
+        }
+        27 => {
+            // Vide Zen: calligraphic Zen Enso circle
+            draw_arc_stroke(cx, cy, s * 0.30, -2.5, 2.4, s * 0.14, ink);
+            draw_arc_stroke(cx, cy, s * 0.30, -2.2, 1.9, s * 0.055, gold);
+            draw_circle(cx, cy, s * 0.06, gold_hi);
+        }
+        28 => {
+            // Coeur de Jade: faceted emerald heart gem
+            draw_circle(cx - s * 0.16, cy - s * 0.10, s * 0.20, jade);
+            draw_circle(cx + s * 0.16, cy - s * 0.10, s * 0.20, jade);
+            draw_triangle(
+                vec2(cx - s * 0.35, cy - s * 0.03),
+                vec2(cx + s * 0.35, cy - s * 0.03),
+                vec2(cx, cy + s * 0.38),
+                jade_dk,
+            );
+            draw_triangle(
+                vec2(cx - s * 0.30, cy - s * 0.05),
+                vec2(cx, cy - s * 0.10),
+                vec2(cx, cy + s * 0.32),
+                tc(68, 224, 146),
+            );
+            draw_circle(cx - s * 0.18, cy - s * 0.15, s * 0.06, tc(210, 255, 228));
+            draw_circle_lines(cx - s * 0.16, cy - s * 0.10, s * 0.20, 1.6, gold);
+        }
+        _ => {
+            // 29 Copiste Imperial: twin golden mirrors facing each other
+            draw_ellipse(cx - s * 0.18, cy, s * 0.19, s * 0.28, 0.0, tc(134, 212, 238));
+            draw_ellipse_lines(cx - s * 0.18, cy, s * 0.19, s * 0.28, 0.0, 3.0, gold);
+            draw_ellipse(cx + s * 0.18, cy, s * 0.19, s * 0.28, 0.0, tc(164, 232, 248));
+            draw_ellipse_lines(cx + s * 0.18, cy, s * 0.19, s * 0.28, 0.0, 3.0, gold_hi);
+            draw_star(cx, cy, s * 0.13, s * 0.05, 4, 0.0, gold_hi);
+        }
+    }
+}
+
+fn draw_extended_seal_emblem(id: usize, dest: Rect, tint: Color) {
+    let cx = dest.x + dest.w * 0.5;
+    let cy = dest.y + dest.h * 0.5;
+    let r = dest.w.min(dest.h) * 0.44;
+    let vermilion = tint_mul(Color::from_rgba(196, 42, 42, 255), tint);
+    let dark_red = tint_mul(Color::from_rgba(128, 22, 26, 255), tint);
+    let gold = tint_mul(Color::from_rgba(255, 220, 108, 255), tint);
+    let ivory = tint_mul(Color::from_rgba(252, 240, 218, 255), tint);
+
+    // Round Japanese hanko medallion base
+    draw_circle(cx, cy, r, vermilion);
+    draw_circle_lines(cx, cy, r, 2.8, gold);
+    draw_circle_lines(cx, cy, r * 0.80, 1.4, dark_red);
+
+    match id {
+        8 => {
+            // Sceau des Arcanes: 6-point star + scroll bar
+            draw_star(cx, cy - r * 0.06, r * 0.46, r * 0.20, 6, -1.57, gold);
+            draw_rectangle(cx - r * 0.42, cy + r * 0.34, r * 0.84, r * 0.14, ivory);
+        }
+        9 => {
+            // Sceau du Vortex: golden swirling spiral
+            draw_arc_stroke(cx, cy, r * 0.56, 0.0, 4.4, 3.0, gold);
+            draw_arc_stroke(cx, cy, r * 0.32, 2.1, 6.2, 2.6, ivory);
+            draw_circle(cx, cy, r * 0.13, gold);
+        }
+        10 => {
+            // Sceau d'Eternite: golden infinity knot
+            draw_circle_lines(cx - r * 0.28, cy, r * 0.28, 3.2, gold);
+            draw_circle_lines(cx + r * 0.28, cy, r * 0.28, 3.2, gold);
+            draw_circle(cx, cy, r * 0.12, ivory);
+        }
+        _ => {
+            // 11 Sceau de la Forge: golden anvil + spark
+            draw_rectangle(cx - r * 0.46, cy + r * 0.10, r * 0.92, r * 0.20, gold);
+            draw_rectangle(cx - r * 0.26, cy + r * 0.30, r * 0.52, r * 0.22, ivory);
+            draw_star(cx, cy - r * 0.26, r * 0.34, r * 0.12, 4, 0.78, gold);
+        }
+    }
+}
+
+fn draw_spell_vector_emblem(id: usize, dest: Rect, tint: Color) {
+    let cx = dest.x + dest.w * 0.5;
+    let cy = dest.y + dest.h * 0.5;
+    let s = dest.w.min(dest.h);
+    let tc = |r: u8, g: u8, b: u8| tint_mul(Color::from_rgba(r, g, b, 255), tint);
+    let gold = tc(246, 198, 48);
+    let gold_hi = tc(255, 238, 152);
+    let jade = tc(42, 202, 122);
+    let indigo = tc(76, 72, 212);
+    let cyan = tc(72, 232, 240);
+    let crimson = tc(214, 46, 56);
+
+    match id {
+        0 => {
+            // Touche d'Or: gilded tile + golden brush
+            draw_rectangle(cx - s * 0.30, cy - s * 0.16, s * 0.44, s * 0.50, tc(252, 212, 68));
+            draw_rectangle_lines(cx - s * 0.30, cy - s * 0.16, s * 0.44, s * 0.50, 2.2, tc(142, 86, 16));
+            draw_line(cx + s * 0.04, cy + s * 0.04, cx + s * 0.36, cy - s * 0.36, s * 0.11, tc(138, 76, 28));
+            draw_star(cx - s * 0.12, cy - s * 0.24, s * 0.14, s * 0.05, 4, 0.0, gold_hi);
+            draw_star(cx + s * 0.24, cy + s * 0.20, s * 0.10, s * 0.04, 4, 0.4, gold_hi);
+        }
+        1 => {
+            // Souffle de Jade: emerald lotus + wind swirl
+            draw_ellipse(cx, cy - s * 0.04, s * 0.15, s * 0.28, 0.0, jade);
+            draw_ellipse(cx - s * 0.18, cy + s * 0.04, s * 0.14, s * 0.24, -0.55, tc(72, 226, 148));
+            draw_ellipse(cx + s * 0.18, cy + s * 0.04, s * 0.14, s * 0.24, 0.55, tc(72, 226, 148));
+            draw_arc_stroke(cx, cy + s * 0.02, s * 0.38, 0.3, 3.0, 2.6, tc(138, 248, 206));
+        }
+        2 => {
+            // Masque Arcane: purple-gold jester mask
+            draw_triangle(vec2(cx - s * 0.26, cy - s * 0.04), vec2(cx - s * 0.40, cy - s * 0.36), vec2(cx - s * 0.04, cy - s * 0.18), indigo);
+            draw_triangle(vec2(cx + s * 0.26, cy - s * 0.04), vec2(cx + s * 0.40, cy - s * 0.36), vec2(cx + s * 0.04, cy - s * 0.18), tc(176, 68, 226));
+            draw_circle(cx - s * 0.40, cy - s * 0.36, s * 0.07, gold_hi);
+            draw_circle(cx + s * 0.40, cy - s * 0.36, s * 0.07, gold_hi);
+            draw_ellipse(cx, cy + s * 0.08, s * 0.28, s * 0.26, 0.0, tc(246, 238, 255));
+            draw_ellipse_lines(cx, cy + s * 0.08, s * 0.28, s * 0.26, 0.0, 2.2, gold);
+            draw_circle(cx - s * 0.10, cy + s * 0.04, s * 0.06, indigo);
+            draw_circle(cx + s * 0.10, cy + s * 0.04, s * 0.06, tc(176, 68, 226));
+            draw_arc_stroke(cx, cy + s * 0.12, s * 0.12, 0.3, 2.8, 2.4, crimson);
+        }
+        3 => {
+            // Foudre Celere: sharp golden lightning bolt
+            draw_triangle(
+                vec2(cx - s * 0.06, cy - s * 0.42),
+                vec2(cx + s * 0.22, cy - s * 0.42),
+                vec2(cx - s * 0.22, cy + s * 0.04),
+                gold,
+            );
+            draw_triangle(
+                vec2(cx - s * 0.22, cy + s * 0.04),
+                vec2(cx + s * 0.10, cy - s * 0.02),
+                vec2(cx - s * 0.04, cy + s * 0.08),
+                gold_hi,
+            );
+            draw_triangle(
+                vec2(cx - s * 0.06, cy - s * 0.02),
+                vec2(cx + s * 0.24, cy - s * 0.04),
+                vec2(cx - s * 0.18, cy + s * 0.42),
+                gold_hi,
+            );
+        }
+        4 => {
+            // Pluie de Pieces: 3 overlapping antique coins
+            for (ox, oy) in [(-0.18f32, 0.14f32), (0.18, 0.10), (0.0, -0.18)] {
+                let x = cx + ox * s;
+                let y = cy + oy * s;
+                let r = s * 0.21;
+                draw_circle(x, y, r, gold);
+                draw_circle_lines(x, y, r, 2.0, tc(148, 92, 16));
+                draw_rectangle(x - r * 0.28, y - r * 0.28, r * 0.56, r * 0.56, tc(88, 56, 12));
+            }
+        }
+        5 => {
+            // Tempo Infini: ascending cyan-gold wind chevrons
+            for (i, col) in [(0, gold), (1, cyan), (2, gold_hi)] {
+                let y = cy + (1 - i as i32) as f32 * s * 0.22;
+                draw_line(cx - s * 0.30, y + s * 0.12, cx, y - s * 0.14, 4.0, col);
+                draw_line(cx, y - s * 0.14, cx + s * 0.30, y + s * 0.12, 4.0, col);
+            }
+        }
+        6 => {
+            // Eclipse Rouge: fiery crimson corona + dark moon
+            draw_circle(cx, cy, s * 0.38, crimson);
+            draw_circle(cx, cy, s * 0.31, gold);
+            draw_circle(cx + s * 0.03, cy, s * 0.25, tc(28, 12, 22));
+            draw_star(cx - s * 0.24, cy - s * 0.20, s * 0.12, s * 0.04, 4, 0.0, gold_hi);
+        }
+        7 => {
+            // Alignement Zen: gold-rimmed emerald & ivory yin-yang mirror
+            draw_circle(cx, cy, s * 0.36, tc(248, 246, 236));
+            draw_arc_stroke(cx, cy, s * 0.18, -1.57, 1.57, s * 0.36, jade);
+            draw_circle(cx, cy - s * 0.18, s * 0.18, tc(248, 246, 236));
+            draw_circle(cx, cy + s * 0.18, s * 0.18, jade);
+            draw_circle(cx, cy - s * 0.18, s * 0.06, jade);
+            draw_circle(cx, cy + s * 0.18, s * 0.06, tc(248, 246, 236));
+            draw_circle_lines(cx, cy, s * 0.36, 3.0, gold);
+        }
+        8 => {
+            // Brise-Boss: cracked crimson seal split by golden slash
+            draw_poly(cx, cy, 8, s * 0.36, 22.0, crimson);
+            draw_poly_lines(cx, cy, 8, s * 0.36, 22.0, 2.5, gold);
+            draw_line(cx - s * 0.36, cy + s * 0.32, cx + s * 0.36, cy - s * 0.32, 5.5, gold_hi);
+            draw_star(cx, cy, s * 0.18, s * 0.07, 4, 0.78, tc(255, 250, 228));
+        }
+        _ => {
+            // 9 Forge Astrale: indigo-gold anvil + hammer + starry sparks
+            draw_rectangle(cx - s * 0.34, cy + s * 0.08, s * 0.68, s * 0.18, indigo);
+            draw_rectangle(cx - s * 0.20, cy + s * 0.26, s * 0.40, s * 0.14, tc(52, 48, 138));
+            draw_rectangle_lines(cx - s * 0.34, cy + s * 0.08, s * 0.68, s * 0.18, 1.8, gold);
+            draw_line(cx - s * 0.18, cy - s * 0.04, cx + s * 0.20, cy - s * 0.34, 4.0, tc(142, 86, 32));
+            draw_rectangle(cx - s * 0.26, cy - s * 0.30, s * 0.26, s * 0.15, gold);
+            draw_star(cx - s * 0.06, cy - s * 0.02, s * 0.16, s * 0.06, 5, -0.3, gold_hi);
+        }
+    }
+}
+
+fn draw_imperial_crest(dest: Rect, tint: Color) {
+    let cx = dest.x + dest.w * 0.5;
+    let cy = dest.y + dest.h * 0.5;
+    let r = dest.w.min(dest.h) * 0.44;
+    let gold = tint_mul(Color::from_rgba(246, 198, 56, 255), tint);
+    let gold_hi = tint_mul(Color::from_rgba(255, 236, 138, 255), tint);
+    let jade = tint_mul(Color::from_rgba(32, 148, 92, 255), tint);
+    draw_star(cx, cy, r * 1.05, r * 0.72, 12, 0.0, gold);
+    draw_circle(cx, cy, r * 0.68, jade);
+    draw_circle_lines(cx, cy, r * 0.68, 3.0, gold_hi);
+    draw_star(cx, cy, r * 0.46, r * 0.20, 5, -1.57, gold_hi);
 }

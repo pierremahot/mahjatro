@@ -53,6 +53,16 @@ impl TileSpec {
     }
 
     pub fn matches(&self, other: &TileSpec, mirror_numbers: bool, jokers_disabled: bool) -> bool {
+        self.matches_ext(other, mirror_numbers, false, jokers_disabled)
+    }
+
+    pub fn matches_ext(
+        &self,
+        other: &TileSpec,
+        mirror_numbers: bool,
+        vortex_adjacent: bool,
+        jokers_disabled: bool,
+    ) -> bool {
         if !jokers_disabled
             && (self.material == TileMaterial::Joker || other.material == TileMaterial::Joker)
         {
@@ -64,6 +74,13 @@ impl TileSpec {
         if mirror_numbers {
             if let (Some(na), Some(nb)) = (self.kind.number_value(), other.kind.number_value()) {
                 if na == nb {
+                    return true;
+                }
+            }
+        }
+        if vortex_adjacent && self.kind.suit() == other.kind.suit() {
+            if let (Some(na), Some(nb)) = (self.kind.number_value(), other.kind.number_value()) {
+                if na.abs_diff(nb) == 1 {
                     return true;
                 }
             }
@@ -80,16 +97,18 @@ pub enum AscensionStarter {
     ForetJade,
     SablierVent,
     TrioOr,
+    Arcaniste,
 }
 
 impl AscensionStarter {
-    pub fn all() -> [AscensionStarter; 5] {
+    pub fn all() -> [AscensionStarter; 6] {
         [
             AscensionStarter::Equilibre,
             AscensionStarter::Architecte,
             AscensionStarter::ForetJade,
             AscensionStarter::SablierVent,
             AscensionStarter::TrioOr,
+            AscensionStarter::Arcaniste,
         ]
     }
 
@@ -100,6 +119,7 @@ impl AscensionStarter {
             AscensionStarter::ForetJade => "Set Foret de Jade",
             AscensionStarter::SablierVent => "Set Sablier du Vent",
             AscensionStarter::TrioOr => "Set Trio d'Or",
+            AscensionStarter::Arcaniste => "Set Arcaniste",
         }
     }
 
@@ -110,6 +130,7 @@ impl AscensionStarter {
             AscensionStarter::ForetJade => "Dominante Bambous",
             AscensionStarter::SablierVent => "Mode Chrono / Combo",
             AscensionStarter::TrioOr => "Triples explosifs",
+            AscensionStarter::Arcaniste => "Maitre des Sorts",
         }
     }
 
@@ -130,6 +151,9 @@ impl AscensionStarter {
             AscensionStarter::TrioOr => {
                 "Sac en quadruples + Sceau du Trio des le depart pour declencher des TRIO x3 !"
             }
+            AscensionStarter::Arcaniste => {
+                "Demarre avec le Sceau des Arcanes (3 Sorts), 2 Sorts offerts et 6 Pieces !"
+            }
         }
     }
 
@@ -140,16 +164,25 @@ impl AscensionStarter {
             AscensionStarter::ForetJade => "Atteindre l'Acte 2 en Ascension",
             AscensionStarter::SablierVent => "Atteindre l'Acte 3 en Ascension",
             AscensionStarter::TrioOr => "Vaincre le Boss Final (Acte 4)",
+            AscensionStarter::Arcaniste => "Lancer 3 Sorts ou atteindre l'Acte 2",
         }
     }
 
-    pub fn is_unlocked(self, best_act: usize, ascension_wins: usize) -> bool {
+    pub fn is_unlocked(
+        self,
+        best_act: usize,
+        ascension_wins: usize,
+        total_spells_cast: usize,
+    ) -> bool {
         match self {
             AscensionStarter::Equilibre => true,
             AscensionStarter::Architecte => true,
             AscensionStarter::ForetJade => best_act >= 2 || ascension_wins >= 1,
             AscensionStarter::SablierVent => best_act >= 3 || ascension_wins >= 1,
             AscensionStarter::TrioOr => ascension_wins >= 1,
+            AscensionStarter::Arcaniste => {
+                total_spells_cast >= 3 || best_act >= 2 || ascension_wins >= 1
+            }
         }
     }
 }
@@ -204,6 +237,11 @@ impl TileBag {
                     pairs.push((TileSpec::normal(k), TileSpec::normal(k)));
                 }
                 Self { pairs }
+            }
+            AscensionStarter::Arcaniste => {
+                let mut bag = Self::new_ascension(rng);
+                bag.upgrade_normal_pairs(TileMaterial::Jade, 1, rng);
+                bag
             }
         }
     }
@@ -772,6 +810,26 @@ impl Board {
         auto_triplet: bool,
         jokers_disabled: bool,
     ) -> Option<RemovedMove> {
+        self.remove_pair_ext(
+            idx_a,
+            idx_b,
+            mirror_numbers,
+            false,
+            auto_triplet,
+            jokers_disabled,
+        )
+    }
+
+    /// Extended rule-aware removal supporting `vortex_adjacent` (+/-1 same suit).
+    pub fn remove_pair_ext(
+        &mut self,
+        idx_a: usize,
+        idx_b: usize,
+        mirror_numbers: bool,
+        vortex_adjacent: bool,
+        auto_triplet: bool,
+        jokers_disabled: bool,
+    ) -> Option<RemovedMove> {
         if idx_a == idx_b {
             return None;
         }
@@ -780,7 +838,7 @@ impl Board {
         }
         let spec_a = self.tiles[idx_a].spec();
         let spec_b = self.tiles[idx_b].spec();
-        if !spec_a.matches(&spec_b, mirror_numbers, jokers_disabled) {
+        if !spec_a.matches_ext(&spec_b, mirror_numbers, vortex_adjacent, jokers_disabled) {
             return None;
         }
 
@@ -851,6 +909,16 @@ impl Board {
         mirror_numbers: bool,
         jokers_disabled: bool,
     ) -> Vec<(usize, usize)> {
+        self.available_pairs_ext(mirror_numbers, false, jokers_disabled)
+    }
+
+    /// Finds all currently playable matching pairs including `vortex_adjacent` (+/-1 same suit).
+    pub fn available_pairs_ext(
+        &self,
+        mirror_numbers: bool,
+        vortex_adjacent: bool,
+        jokers_disabled: bool,
+    ) -> Vec<(usize, usize)> {
         let free: Vec<usize> = (0..self.tiles.len())
             .filter(|&i| self.is_free(i))
             .collect();
@@ -859,9 +927,10 @@ impl Board {
             for j in (i + 1)..free.len() {
                 let a = free[i];
                 let b = free[j];
-                if self.tiles[a].spec().matches(
+                if self.tiles[a].spec().matches_ext(
                     &self.tiles[b].spec(),
                     mirror_numbers,
+                    vortex_adjacent,
                     jokers_disabled,
                 ) {
                     pairs.push((a, b));
@@ -880,13 +949,119 @@ impl Board {
         mirror_numbers: bool,
         jokers_disabled: bool,
     ) -> Option<(usize, usize)> {
-        let pairs = self.available_pairs_with_rules(mirror_numbers, jokers_disabled);
+        self.find_hint_ext(mirror_numbers, false, jokers_disabled)
+    }
+
+    pub fn find_hint_ext(
+        &mut self,
+        mirror_numbers: bool,
+        vortex_adjacent: bool,
+        jokers_disabled: bool,
+    ) -> Option<(usize, usize)> {
+        let pairs = self.available_pairs_ext(mirror_numbers, vortex_adjacent, jokers_disabled);
         if pairs.is_empty() {
             None
         } else {
             let pick = self.rng.gen_range(pairs.len());
             Some(pairs[pick])
         }
+    }
+
+    /// Picks the highest-value currently free pair (preferring Gold, Joker, Season, Dragon).
+    pub fn best_free_pair_ext(
+        &self,
+        mirror_numbers: bool,
+        vortex_adjacent: bool,
+        jokers_disabled: bool,
+    ) -> Option<(usize, usize)> {
+        let pairs = self.available_pairs_ext(mirror_numbers, vortex_adjacent, jokers_disabled);
+        pairs.into_iter().max_by_key(|&(a, b)| {
+            let ta = self.tiles[a];
+            let tb = self.tiles[b];
+            let mat_bonus = |m: TileMaterial| match m {
+                TileMaterial::Gold => 80,
+                TileMaterial::Joker if !jokers_disabled => 70,
+                TileMaterial::Jade => 40,
+                _ => 0,
+            };
+            ta.kind.base_points()
+                + tb.kind.base_points()
+                + mat_bonus(ta.material)
+                + mat_bonus(tb.material)
+        })
+    }
+
+    /// Transforms up to `count` free non-Stone tiles into `material` (prefers Normal first unless converting to Joker).
+    pub fn transform_free_tiles(
+        &mut self,
+        material: TileMaterial,
+        count: usize,
+        preferred_idx: Option<usize>,
+    ) -> Vec<TilePos> {
+        let mut changed = Vec::new();
+        if count == 0 || material == TileMaterial::Stone {
+            return changed;
+        }
+        let mut picked = Vec::new();
+        if let Some(pref) = preferred_idx {
+            if pref < self.tiles.len()
+                && self.is_free(pref)
+                && self.tiles[pref].material != TileMaterial::Stone
+                && self.tiles[pref].material != material
+            {
+                picked.push(pref);
+            }
+        }
+        let mut normal_free: Vec<usize> = (0..self.tiles.len())
+            .filter(|&i| {
+                !picked.contains(&i)
+                    && self.is_free(i)
+                    && self.tiles[i].material == TileMaterial::Normal
+            })
+            .collect();
+        self.rng.shuffle(&mut normal_free);
+        for i in normal_free {
+            if picked.len() >= count {
+                break;
+            }
+            picked.push(i);
+        }
+        if picked.len() < count {
+            let mut other_free: Vec<usize> = (0..self.tiles.len())
+                .filter(|&i| {
+                    !picked.contains(&i)
+                        && self.is_free(i)
+                        && self.tiles[i].material != TileMaterial::Stone
+                        && self.tiles[i].material != material
+                })
+                .collect();
+            self.rng.shuffle(&mut other_free);
+            for i in other_free {
+                if picked.len() >= count {
+                    break;
+                }
+                picked.push(i);
+            }
+        }
+        for i in picked {
+            self.tiles[i].material = material;
+            changed.push(self.tiles[i].pos);
+        }
+        changed
+    }
+
+    /// Counts active Gold, Jade, and Joker tiles remaining on the board.
+    pub fn special_material_count(&self) -> usize {
+        self.tiles
+            .iter()
+            .filter(|t| {
+                t.active
+                    && matches!(
+                        t.material,
+                        TileMaterial::Gold | TileMaterial::Jade | TileMaterial::Joker
+                    )
+            })
+            .count()
     }
 
     /// Re-shuffles remaining active playable tiles while keeping `Stone` obstacles fixed.
@@ -2094,6 +2269,7 @@ impl ArchitectBoard {
     }
 
     /// Returns true if placing `spec` at empty `slot_idx` triggers a match with an orthogonal neighbor.
+    #[cfg(test)]
     pub fn would_match_at(
         &self,
         spec: TileSpec,
@@ -2101,20 +2277,42 @@ impl ArchitectBoard {
         mirror: bool,
         jokers_disabled: bool,
     ) -> bool {
+        self.would_match_at_ext(spec, slot_idx, mirror, false, jokers_disabled)
+    }
+
+    pub fn would_match_at_ext(
+        &self,
+        spec: TileSpec,
+        slot_idx: usize,
+        mirror: bool,
+        vortex: bool,
+        jokers_disabled: bool,
+    ) -> bool {
         if slot_idx >= self.slots.len() || self.slots[slot_idx].is_some() {
             return false;
         }
         Self::orthogonal_neighbors(slot_idx).into_iter().any(|n| {
-            self.slots[n]
-                .is_some_and(|other| spec.matches(&other, mirror, jokers_disabled))
+            self.slots[n].is_some_and(|other| spec.matches_ext(&other, mirror, vortex, jokers_disabled))
         })
     }
 
+    #[cfg(test)]
     pub fn place_tile(
         &mut self,
         hand_idx: usize,
         slot_idx: usize,
         mirror: bool,
+        jokers_disabled: bool,
+    ) -> Option<ArchitectPlacement> {
+        self.place_tile_ext(hand_idx, slot_idx, mirror, false, jokers_disabled)
+    }
+
+    pub fn place_tile_ext(
+        &mut self,
+        hand_idx: usize,
+        slot_idx: usize,
+        mirror: bool,
+        vortex: bool,
         jokers_disabled: bool,
     ) -> Option<ArchitectPlacement> {
         if hand_idx >= self.hand.len() || slot_idx >= self.slots.len() {
@@ -2139,7 +2337,7 @@ impl ArchitectBoard {
                 if other.kind.suit() == placed.kind.suit() {
                     same_suit_neighbors += 1;
                 }
-                if placed.matches(&other, mirror, jokers_disabled) {
+                if placed.matches_ext(&other, mirror, vortex, jokers_disabled) {
                     cleared_slots.push(n);
                     matched_specs.push(other);
                 }
@@ -2162,6 +2360,46 @@ impl ArchitectBoard {
             matched_specs,
             same_suit_neighbors,
         })
+    }
+
+    pub fn transform_hand_tiles(&mut self, material: TileMaterial, count: usize) -> usize {
+        let mut done = 0;
+        for tile in &mut self.hand {
+            if done >= count {
+                break;
+            }
+            if tile.material != material && tile.material != TileMaterial::Stone {
+                tile.material = material;
+                done += 1;
+            }
+        }
+        done
+    }
+
+    pub fn special_material_count(&self) -> usize {
+        let grid_cnt = self
+            .slots
+            .iter()
+            .filter(|s| {
+                s.is_some_and(|t| {
+                    matches!(
+                        t.material,
+                        TileMaterial::Gold | TileMaterial::Jade | TileMaterial::Joker
+                    )
+                })
+            })
+            .count();
+        let hand_cnt = self
+            .hand
+            .iter()
+            .filter(|t| {
+                matches!(
+                    t.material,
+                    TileMaterial::Gold | TileMaterial::Jade | TileMaterial::Joker
+                )
+            })
+            .count();
+        grid_cnt + hand_cnt
     }
 
     pub fn active_jade_count(&self) -> i32 {
@@ -2441,5 +2679,38 @@ mod tests {
                 preset
             );
         }
+    }
+
+    #[test]
+    fn vortex_seal_matches_adjacent_same_suit_only() {
+        let b3 = TileSpec::normal(TileKind::Bamboo(3));
+        let b4 = TileSpec::normal(TileKind::Bamboo(4));
+        let b5 = TileSpec::normal(TileKind::Bamboo(5));
+        let c4 = TileSpec::normal(TileKind::Circle(4));
+
+        assert!(!b3.matches_ext(&b4, false, false, false));
+        assert!(b3.matches_ext(&b4, false, true, false));
+        assert!(b4.matches_ext(&b3, false, true, false));
+        assert!(!b3.matches_ext(&c4, false, true, false));
+        assert!(!b3.matches_ext(&b5, false, true, false));
+    }
+
+    #[test]
+    fn transform_free_tiles_respects_stones_and_free_only() {
+        let playable = classic_large_layout();
+        let stones = build_flank_stones(&playable, 2);
+        let mut board = Board::new_with_stones_and_difficulty(&playable, &stones, 4242, 4);
+
+        let changed = board.transform_free_tiles(TileMaterial::Gold, 3, None);
+        assert_eq!(changed.len(), 3);
+        for t in &board.tiles {
+            if t.material == TileMaterial::Stone {
+                assert_ne!(t.material, TileMaterial::Gold);
+            }
+            if t.material == TileMaterial::Gold {
+                assert!(changed.contains(&t.pos));
+            }
+        }
+        assert!(board.special_material_count() >= 3);
     }
 }

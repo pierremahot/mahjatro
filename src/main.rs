@@ -13,13 +13,15 @@ use board::{
     ClassicBoardPreset, RemovedMove, Rng, TileBag, ARCHITECT_COLS, ARCHITECT_ROWS,
 };
 use tiles::{
-    draw_power_tile_25d, draw_tile_25d, Suit, TileAssets, TileMaterial, TileMetrics, VisualSettings,
+    draw_power_tile_25d, draw_spell_tile_25d, draw_tile_25d, Suit, TileAssets, TileMaterial,
+    TileMetrics, VisualSettings,
 };
 use ui::{
     draw_centered_wrapped_text, draw_collection_modal, draw_info_modal, draw_settings_modal,
-    draw_tooltip, draw_top_bar_bg, draw_wrapped_text, format_duration, BossKind, Button,
-    CollectionItem, CollectionTab, FloatingText, FlyingToken, MetaProgress, Particle,
-    RuleSealKind, Shockwave, ShopItem, ShopOffer, TalismanCategory, TalismanKind, UnlockCondition,
+    draw_tooltip, draw_top_bar_bg, draw_unlock_recap_modal, draw_wrapped_text, format_duration,
+    BossKind, Button, CollectionItem, CollectionTab, FloatingText, FlyingToken, MetaProgress,
+    Particle, RuleSealKind, Shockwave, ShopItem, ShopOffer, SpellKind, TalismanCategory,
+    TalismanKind, UnlockCondition, UnlockRecapItem, UnlockVisual,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,6 +110,16 @@ struct AscensionRun {
     talisman_pops: [f32; 4],
     seals: Vec<RuleSealKind>,
     seal_pops: [f32; 2],
+    spells: Vec<SpellKind>,
+    spell_pops: [f32; 3],
+    eclipse_next_move: bool,
+    align_zen_moves: u8,
+    boss_neutralized: bool,
+    spell_cast_this_round: bool,
+    run_spells_cast: usize,
+    encre_bonus_base: i64,
+    fourneau_bonus_mult: i64,
+    forge_pair_counter: usize,
     trigger_queue: VecDeque<ScoreTriggerStep>,
     trigger_timer: f32,
     trigger_step_idx: usize,
@@ -130,8 +142,15 @@ impl AscensionRun {
         let upcoming_boss = Self::roll_boss(rng, 1, &defeated_boss_ids);
         let bag = TileBag::new_for_starter(starter, rng);
         let mut seals = Vec::new();
+        let mut spells = Vec::new();
+        let mut start_coins = 4;
         if starter == AscensionStarter::TrioOr {
             seals.push(RuleSealKind::Trio);
+        } else if starter == AscensionStarter::Arcaniste {
+            seals.push(RuleSealKind::SceauArcane);
+            spells.push(SpellKind::ToucheOr);
+            spells.push(SpellKind::EclipseRouge);
+            start_coins = 6;
         }
         let mut run = Self {
             starter,
@@ -142,7 +161,7 @@ impl AscensionRun {
             boss: None,
             upcoming_boss,
             defeated_boss_ids,
-            coins: 4,
+            coins: start_coins,
             last_payout_summary: String::new(),
             score: 0,
             displayed_score: 0.0,
@@ -169,6 +188,16 @@ impl AscensionRun {
             talisman_pops: [0.0; 4],
             seals,
             seal_pops: [0.0; 2],
+            spells,
+            spell_pops: [0.0; 3],
+            eclipse_next_move: false,
+            align_zen_moves: 0,
+            boss_neutralized: false,
+            spell_cast_this_round: false,
+            run_spells_cast: 0,
+            encre_bonus_base: 0,
+            fourneau_bonus_mult: 0,
+            forge_pair_counter: 0,
             trigger_queue: VecDeque::new(),
             trigger_timer: 0.0,
             trigger_step_idx: 0,
@@ -268,7 +297,44 @@ impl AscensionRun {
     }
 
     fn talismans_silenced(&self) -> bool {
-        matches!(self.boss, Some(BossKind::SceauDuSilence))
+        !self.boss_neutralized && matches!(self.boss, Some(BossKind::SceauDuSilence))
+    }
+
+    fn jokers_disabled(&self) -> bool {
+        !self.boss_neutralized && matches!(self.boss, Some(BossKind::OeilDeVerite))
+    }
+
+    fn active_boss(&self) -> Option<BossKind> {
+        if self.boss_neutralized {
+            None
+        } else {
+            self.boss
+        }
+    }
+
+    fn max_spell_slots(&self) -> usize {
+        if self.has_seal(RuleSealKind::SceauArcane) {
+            3
+        } else {
+            2
+        }
+    }
+
+    fn mirror_active(&self) -> bool {
+        self.has_seal(RuleSealKind::Miroir) || self.align_zen_moves > 0
+    }
+
+    fn vortex_active(&self) -> bool {
+        self.has_seal(RuleSealKind::SceauVortex)
+    }
+
+    fn spell_price_for(&self, sp: SpellKind) -> i32 {
+        let discount = if self.has_seal(RuleSealKind::SceauArcane) {
+            2
+        } else {
+            0
+        };
+        (sp.price() - discount).max(1)
     }
 
     fn uses_speed_timer(&self) -> bool {
@@ -321,11 +387,15 @@ impl AscensionRun {
             match item.offer {
                 ShopOffer::Talisman(t, _) => meta.mark_talisman(t),
                 ShopOffer::RuleSeal(s) => meta.mark_seal(s),
+                ShopOffer::Spell(sp) => meta.mark_spell(sp),
                 _ => {}
             }
         }
         for &s in &self.seals {
             meta.mark_seal(s);
+        }
+        for &sp in &self.spells {
+            meta.mark_spell(sp);
         }
     }
 
@@ -352,19 +422,279 @@ impl AscensionRun {
         }
     }
 
+    /// Evaluates one Talisman effect (also reused by `CopisteImperial` without recursion).
+    #[allow(clippy::too_many_arguments)]
+    fn eval_single_talisman(
+        &mut self,
+        tal: TalismanKind,
+        lv: u8,
+        mv: &RemovedMove,
+        non_joker_suit: Suit,
+        gold_count: i32,
+        is_triplet_move: bool,
+        elapsed_since_last: f32,
+        bag_joker_count: usize,
+        has_joker: bool,
+        switched_suit: bool,
+        active_jade_remaining: i32,
+        base: &mut i64,
+        mult: &mut i64,
+        coins_gained: &mut i32,
+        speed_bonus: &mut bool,
+    ) -> Option<(String, Color, bool)> {
+        let col_base = Color::from_rgba(104, 212, 255, 255);
+        let col_mult = Color::from_rgba(255, 134, 98, 255);
+        let col_xmult = Color::from_rgba(255, 96, 232, 255);
+        let col_coin = Color::from_rgba(255, 218, 72, 255);
+        let lv_u = lv.clamp(1, 3) as usize;
+
+        match tal {
+            TalismanKind::JadePur => {
+                if matches!(non_joker_suit, Suit::Bamboo | Suit::Circle) {
+                    let add = [0, 25, 45, 75][lv_u];
+                    *base += add;
+                    return Some((format!("+{add} B"), col_base, false));
+                }
+            }
+            TalismanKind::FlammeRouge => {
+                if non_joker_suit == Suit::Character {
+                    let add_b = [0, 30, 50, 80][lv_u];
+                    *base += add_b;
+                    *mult += lv_u as i64;
+                    return Some((format!("+{add_b}B +{lv_u}M"), col_mult, false));
+                }
+            }
+            TalismanKind::BoussoleOr => {
+                if matches!(non_joker_suit, Suit::Wind | Suit::Dragon) {
+                    let add_m = [0, 2, 4, 7][lv_u];
+                    *mult += add_m;
+                    return Some((format!("+{add_m} M"), col_mult, false));
+                }
+            }
+            TalismanKind::CouronneSolaire => {
+                if non_joker_suit == Suit::Season {
+                    let add_b = [0, 60, 100, 150][lv_u];
+                    let add_m = [0, 2, 4, 6][lv_u];
+                    *base += add_b;
+                    *mult += add_m;
+                    return Some((format!("+{add_b}B +{add_m}M"), col_mult, false));
+                }
+            }
+            TalismanKind::OeilSage => {
+                let add_b = [0, 20, 40, 70][lv_u];
+                *base += add_b;
+                return Some((format!("+{add_b} B"), col_base, false));
+            }
+            TalismanKind::BourseJade => {
+                if matches!(non_joker_suit, Suit::Bamboo | Suit::Circle) || self.combo_mult >= 4 {
+                    let c_add = lv_u as i32;
+                    self.coins += c_add;
+                    *coins_gained += c_add;
+                    return Some((format!("+{c_add} P"), col_coin, false));
+                }
+            }
+            TalismanKind::LotusPair => {
+                if mv
+                    .specs
+                    .iter()
+                    .any(|s| matches!(s.kind.number_value(), Some(2 | 4 | 6 | 8)))
+                {
+                    let add_b = [0, 30, 55, 90][lv_u];
+                    *base += add_b;
+                    *mult += lv_u as i64;
+                    return Some((format!("+{add_b}B +{lv_u}M"), col_mult, false));
+                }
+            }
+            TalismanKind::BambouMillenaire => {
+                if non_joker_suit == Suit::Bamboo {
+                    let add_b = [0, 40, 70, 110][lv_u];
+                    let add_m = [0, 2, 3, 5][lv_u];
+                    *base += add_b;
+                    *mult += add_m;
+                    return Some((format!("+{add_b}B +{add_m}M"), col_mult, false));
+                }
+            }
+            TalismanKind::MiroirOr => {
+                if gold_count > 0 {
+                    let factor = [1.0f64, 1.5, 2.0, 2.5][lv_u];
+                    *base = ((*base as f64) * factor).round() as i64;
+                    self.coins += lv_u as i32;
+                    *coins_gained += lv_u as i32;
+                    return Some((format!("x{factor:.1}B +{lv_u}P"), col_coin, true));
+                }
+            }
+            TalismanKind::ClocheTriples => {
+                if is_triplet_move {
+                    let add_b = [0, 60, 110, 180][lv_u];
+                    let add_m = [0, 3, 5, 8][lv_u];
+                    *base += add_b;
+                    *mult += add_m;
+                    return Some((format!("+{add_b}B +{add_m}M"), col_mult, false));
+                }
+            }
+            TalismanKind::EclairJade => {
+                if elapsed_since_last < 3.0 {
+                    let add_b = [0, 35, 65, 105][lv_u];
+                    let add_m = [0, 2, 4, 6][lv_u];
+                    *base += add_b;
+                    *mult += add_m;
+                    *speed_bonus = true;
+                    return Some((format!("+{add_b}B +{add_m}M"), col_mult, false));
+                }
+            }
+            TalismanKind::MasqueBouffon => {
+                if bag_joker_count > 0 {
+                    let add_m = [0i64, 3, 5, 8][lv_u] * bag_joker_count as i64;
+                    *mult += add_m;
+                    return Some((format!("+{add_m} M"), col_mult, false));
+                }
+            }
+            TalismanKind::LingotImperial => {
+                if self.coins > 0 {
+                    let add_b = [0i64, 2, 4, 6][lv_u] * self.coins as i64;
+                    *base += add_b;
+                    return Some((format!("+{add_b} B"), col_base, false));
+                }
+            }
+            TalismanKind::SablierZen => {
+                if elapsed_since_last < 3.5 {
+                    let factor = [1.0f64, 1.5, 2.0, 2.5][lv_u];
+                    *mult = ((*mult as f64) * factor).round() as i64;
+                    *speed_bonus = true;
+                    return Some((format!("x{factor:.1} M!"), col_xmult, true));
+                }
+            }
+            TalismanKind::PhenixCombo => {
+                if self.combo_mult >= 5 {
+                    let factor = [1.0f64, 2.0, 2.5, 3.5][lv_u];
+                    *mult = ((*mult as f64) * factor).round() as i64;
+                    return Some((format!("x{factor:.1} M!"), col_xmult, true));
+                }
+            }
+            TalismanKind::DragonEmpereur => {
+                if matches!(non_joker_suit, Suit::Dragon | Suit::Season) {
+                    let f = (lv_u + 1) as i64;
+                    *mult *= f;
+                    return Some((format!("x{f} M!"), col_xmult, true));
+                }
+            }
+            TalismanKind::TroneDragon => {
+                if matches!(non_joker_suit, Suit::Dragon | Suit::Season) || is_triplet_move {
+                    let factor = [1.0f64, 2.5, 3.5, 5.0][lv_u];
+                    *mult = ((*mult as f64) * factor).round() as i64;
+                    return Some((format!("x{factor:.1} M!"), col_xmult, true));
+                }
+            }
+            TalismanKind::CouronneChaos => {
+                if has_joker {
+                    let factor = [1.0f64, 2.0, 2.5, 3.0][lv_u];
+                    *mult = ((*mult as f64) * factor).round() as i64;
+                    return Some((format!("x{factor:.1} M!"), col_xmult, true));
+                }
+            }
+            TalismanKind::EtoileCeleste => {
+                if self.talismans.len() >= 3 {
+                    let f = (lv_u + 1) as i64;
+                    *mult *= f;
+                    return Some((format!("x{f} M!"), col_xmult, true));
+                }
+            }
+            TalismanKind::PicDuNuage => {
+                let max_z = mv.positions.iter().map(|p| p.z).max().unwrap_or(0);
+                if max_z >= 1 {
+                    let add_b = max_z as i64 * [0, 30, 55, 90][lv_u];
+                    *base += add_b;
+                    return Some((format!("+{add_b} B"), col_base, false));
+                }
+            }
+            TalismanKind::SagesseImpaire => {
+                if mv
+                    .specs
+                    .iter()
+                    .any(|s| matches!(s.kind.number_value(), Some(1 | 3 | 5 | 7 | 9)))
+                {
+                    let add_b = [0, 30, 55, 90][lv_u];
+                    *base += add_b;
+                    *mult += lv_u as i64;
+                    return Some((format!("+{add_b}B +{lv_u}M"), col_mult, false));
+                }
+            }
+            TalismanKind::PrismeYinYang => {
+                if switched_suit {
+                    let add_m = [0i64, 4, 7, 11][lv_u];
+                    let factor = [1.0f64, 1.5, 2.0, 2.5][lv_u];
+                    *mult += add_m;
+                    *mult = ((*mult as f64) * factor).round() as i64;
+                    return Some((format!("+{add_m} x{factor:.1}!"), col_xmult, true));
+                }
+            }
+            TalismanKind::EncreEternelle => {
+                if self.combo_mult >= 3 {
+                    self.encre_bonus_base += [0, 8, 14, 22][lv_u];
+                }
+                if self.encre_bonus_base > 0 {
+                    *base += self.encre_bonus_base;
+                    return Some((format!("+{} B", self.encre_bonus_base), col_base, false));
+                }
+            }
+            TalismanKind::FourneauOr => {
+                if gold_count > 0 {
+                    self.fourneau_bonus_mult += gold_count as i64 * lv_u as i64;
+                }
+                if self.fourneau_bonus_mult > 0 {
+                    *mult += self.fourneau_bonus_mult;
+                    return Some((format!("+{} M", self.fourneau_bonus_mult), col_mult, false));
+                }
+            }
+            TalismanKind::GrimoireArcane => {
+                if self.run_spells_cast > 0 {
+                    let add_m = [0i64, 3, 5, 8][lv_u] * self.run_spells_cast as i64;
+                    *mult += add_m;
+                    return Some((format!("+{add_m} M"), col_mult, false));
+                }
+            }
+            TalismanKind::CatalyseurRunique => {
+                if self.spell_cast_this_round {
+                    let factor = [1.0f64, 2.0, 2.5, 3.5][lv_u];
+                    *mult = ((*mult as f64) * factor).round() as i64;
+                    return Some((format!("x{factor:.1} M!"), col_xmult, true));
+                }
+            }
+            TalismanKind::VideZen => {
+                let empty_slots = 4usize.saturating_sub(self.talismans.len());
+                if empty_slots > 0 {
+                    let factor = [1.0f64, 1.5, 2.0, 2.5][lv_u].powi(empty_slots as i32);
+                    *mult = ((*mult as f64) * factor).round() as i64;
+                    return Some((format!("x{factor:.1} M!"), col_xmult, true));
+                }
+            }
+            TalismanKind::CoeurDeJade => {
+                if active_jade_remaining > 0 {
+                    let factor = [1.0f64, 1.25, 1.35, 1.50][lv_u]
+                        .powi(active_jade_remaining.min(8));
+                    *mult = ((*mult as f64) * factor).round() as i64;
+                    return Some((format!("x{factor:.2} M!"), col_xmult, true));
+                }
+            }
+            TalismanKind::SceauCombo | TalismanKind::CopisteImperial => {}
+        }
+        None
+    }
+
     /// Scores a removed pair/triplet/fusion strictly LEFT-TO-RIGHT (Balatro ordering meta!)
     /// and queues animated sequential activation steps for each triggered power tile.
+    /// Returns `(base, mult, total, coins_gained, penalty, speed_bonus, forge_trigger)`.
     fn score_move(
         &mut self,
         mv: &RemovedMove,
         active_jade_remaining: i32,
         extra_mult: i64,
         bag_joker_count: usize,
-    ) -> (i64, i64, i64, i32, i64, bool) {
+    ) -> (i64, i64, i64, i32, i64, bool, bool) {
         self.flush_trigger_queue();
         let was_won = self.level_won;
         let prev_ratio = (self.score as f64 / self.target.max(1) as f64).clamp(0.0, 1.0);
-        let jokers_disabled = matches!(self.boss, Some(BossKind::OeilDeVerite));
+        let jokers_disabled = self.jokers_disabled();
         let silenced = self.talismans_silenced();
         let raw_has_joker = mv.specs.iter().any(|s| s.material == TileMaterial::Joker);
         let has_joker = !jokers_disabled && raw_has_joker;
@@ -384,6 +714,7 @@ impl AscensionRun {
         let s_idx = Self::suit_idx(non_joker_suit);
         let eff_suit = self.effective_combo_suit(non_joker_suit);
         let mut penalty: i64 = 0;
+        let mut switched_suit = false;
 
         if has_joker {
             self.combo_mult += 1;
@@ -401,25 +732,34 @@ impl AscensionRun {
                 self.pop_seal(RuleSealKind::Harmonie);
             }
         } else {
-            if self.last_suit.is_some() && matches!(self.boss, Some(BossKind::CoupureCombo)) {
-                penalty = 40;
-                self.score = (self.score - penalty).max(0);
-                self.displayed_score = self.displayed_score.min(self.score as f64);
-                if let Some(boss) = self.boss {
-                    self.boss_taunt = boss.taunt_trigger().to_string();
-                    self.boss_flash = 1.0;
+            if self.last_suit.is_some() {
+                switched_suit = true;
+                if matches!(self.active_boss(), Some(BossKind::CoupureCombo)) {
+                    penalty = 40;
+                    self.score = (self.score - penalty).max(0);
+                    self.displayed_score = self.displayed_score.min(self.score as f64);
+                    if let Some(boss) = self.boss {
+                        self.boss_taunt = boss.taunt_trigger().to_string();
+                        self.boss_flash = 1.0;
+                    }
                 }
             }
             self.last_suit = Some(eff_suit);
-            self.combo_mult = self.starting_combo();
+            if switched_suit && self.has_seal(RuleSealKind::SceauEternite) {
+                self.combo_mult = (self.combo_mult / 2).max(self.starting_combo());
+                self.pop_seal(RuleSealKind::SceauEternite);
+            } else {
+                self.combo_mult = self.starting_combo();
+            }
             if !silenced && self.has_talisman(TalismanKind::SceauCombo) {
                 self.pop_talisman(TalismanKind::SceauCombo);
             }
         }
 
         self.cascade_streak += 1;
+        self.forge_pair_counter += 1;
 
-        let mut base: i64 = match self.boss {
+        let mut base: i64 = match self.active_boss() {
             Some(BossKind::VentContraire(blocked_suit)) if non_joker_suit == blocked_suit => {
                 if let Some(boss) = self.boss {
                     self.boss_taunt = boss.taunt_trigger().to_string();
@@ -460,6 +800,7 @@ impl AscensionRun {
         let is_triplet_move = mv.is_triplet || mv.specs.len() >= 3;
         let elapsed_since_last = self.speed_max - self.speed_timer;
         let mut speed_bonus = false;
+        let mut forge_trigger = false;
 
         if self.starter == AscensionStarter::SablierVent && self.speed_timer > 0.0 {
             mult += 2;
@@ -467,173 +808,77 @@ impl AscensionRun {
         }
         self.speed_timer = self.speed_max;
 
+        let col_xmult = Color::from_rgba(255, 96, 232, 255);
+        let col_mult = Color::from_rgba(255, 134, 98, 255);
+        let mut steps: VecDeque<ScoreTriggerStep> = VecDeque::new();
+
+        // Active Spell Buff: Alignement Zen (+3 Mult)
+        if self.align_zen_moves > 0 {
+            self.align_zen_moves -= 1;
+            mult += 3;
+            steps.push_back(ScoreTriggerStep {
+                source: TriggerSource::Triplet,
+                badge: "ZEN +3M".to_string(),
+                color: Color::from_rgba(88, 224, 186, 255),
+                running_base: base,
+                running_mult: mult,
+                is_mult_x: false,
+            });
+        }
+
         let initial_base = base;
         let initial_mult = mult;
-        let col_base = Color::from_rgba(104, 212, 255, 255);
-        let col_mult = Color::from_rgba(255, 134, 98, 255);
-        let col_xmult = Color::from_rgba(255, 96, 232, 255);
-        let col_coin = Color::from_rgba(255, 218, 72, 255);
-
-        let mut steps: VecDeque<ScoreTriggerStep> = VecDeque::new();
 
         // STRICT LEFT -> RIGHT Talisman evaluation: place +Base/+Mult before xMult!
         if !silenced {
             for slot_idx in 0..self.talismans.len() {
                 let (tal, lv) = self.talismans[slot_idx];
-                let mut triggered: Option<(String, Color, bool)> = None;
-                match tal {
-                    TalismanKind::JadePur => {
-                        if matches!(non_joker_suit, Suit::Bamboo | Suit::Circle) {
-                            let add = [0, 25, 45, 75][lv as usize];
-                            base += add;
-                            triggered = Some((format!("+{add} B"), col_base, false));
+                let triggered = if tal == TalismanKind::CopisteImperial {
+                    if let Some(&(right_tal, right_lv)) = self.talismans.get(slot_idx + 1) {
+                        if right_tal != TalismanKind::CopisteImperial {
+                            self.eval_single_talisman(
+                                right_tal,
+                                lv.max(right_lv),
+                                mv,
+                                non_joker_suit,
+                                gold_count,
+                                is_triplet_move,
+                                elapsed_since_last,
+                                bag_joker_count,
+                                has_joker,
+                                switched_suit,
+                                active_jade_remaining,
+                                &mut base,
+                                &mut mult,
+                                &mut coins_gained,
+                                &mut speed_bonus,
+                            )
+                            .map(|(b, c, xm)| (format!("CP:{b}"), c, xm))
+                        } else {
+                            None
                         }
+                    } else {
+                        None
                     }
-                    TalismanKind::FlammeRouge => {
-                        if non_joker_suit == Suit::Character {
-                            let add_b = [0, 30, 50, 80][lv as usize];
-                            base += add_b;
-                            mult += lv as i64;
-                            triggered = Some((format!("+{add_b}B +{lv}M"), col_mult, false));
-                        }
-                    }
-                    TalismanKind::BoussoleOr => {
-                        if matches!(non_joker_suit, Suit::Wind | Suit::Dragon) {
-                            let add_m = [0, 2, 4, 7][lv as usize];
-                            mult += add_m;
-                            triggered = Some((format!("+{add_m} M"), col_mult, false));
-                        }
-                    }
-                    TalismanKind::CouronneSolaire => {
-                        if non_joker_suit == Suit::Season {
-                            let add_b = [0, 60, 100, 150][lv as usize];
-                            let add_m = [0, 2, 4, 6][lv as usize];
-                            base += add_b;
-                            mult += add_m;
-                            triggered = Some((format!("+{add_b}B +{add_m}M"), col_mult, false));
-                        }
-                    }
-                    TalismanKind::OeilSage => {
-                        let add_b = [0, 20, 40, 70][lv as usize];
-                        base += add_b;
-                        triggered = Some((format!("+{add_b} B"), col_base, false));
-                    }
-                    TalismanKind::BourseJade => {
-                        if matches!(non_joker_suit, Suit::Bamboo | Suit::Circle) || self.combo_mult >= 4 {
-                            let c_add = lv as i32;
-                            self.coins += c_add;
-                            coins_gained += c_add;
-                            triggered = Some((format!("+{c_add} P"), col_coin, false));
-                        }
-                    }
-                    TalismanKind::LotusPair => {
-                        if mv
-                            .specs
-                            .iter()
-                            .any(|s| matches!(s.kind.number_value(), Some(2 | 4 | 6 | 8)))
-                        {
-                            let add_b = [0, 30, 55, 90][lv as usize];
-                            base += add_b;
-                            mult += lv as i64;
-                            triggered = Some((format!("+{add_b}B +{lv}M"), col_mult, false));
-                        }
-                    }
-                    TalismanKind::BambouMillenaire => {
-                        if non_joker_suit == Suit::Bamboo {
-                            let add_b = [0, 40, 70, 110][lv as usize];
-                            let add_m = [0, 2, 3, 5][lv as usize];
-                            base += add_b;
-                            mult += add_m;
-                            triggered = Some((format!("+{add_b}B +{add_m}M"), col_mult, false));
-                        }
-                    }
-                    TalismanKind::MiroirOr => {
-                        if gold_count > 0 {
-                            let factor = [1.0f64, 1.5, 2.0, 2.5][lv as usize];
-                            base = ((base as f64) * factor).round() as i64;
-                            self.coins += lv as i32;
-                            coins_gained += lv as i32;
-                            triggered = Some((format!("x{factor:.1}B +{lv}P"), col_coin, true));
-                        }
-                    }
-                    TalismanKind::ClocheTriples => {
-                        if is_triplet_move {
-                            let add_b = [0, 60, 110, 180][lv as usize];
-                            let add_m = [0, 3, 5, 8][lv as usize];
-                            base += add_b;
-                            mult += add_m;
-                            triggered = Some((format!("+{add_b}B +{add_m}M"), col_mult, false));
-                        }
-                    }
-                    TalismanKind::EclairJade => {
-                        if elapsed_since_last < 3.0 {
-                            let add_b = [0, 35, 65, 105][lv as usize];
-                            let add_m = [0, 2, 4, 6][lv as usize];
-                            base += add_b;
-                            mult += add_m;
-                            speed_bonus = true;
-                            triggered = Some((format!("+{add_b}B +{add_m}M"), col_mult, false));
-                        }
-                    }
-                    TalismanKind::MasqueBouffon => {
-                        if bag_joker_count > 0 {
-                            let add_m = [0i64, 3, 5, 8][lv as usize] * bag_joker_count as i64;
-                            mult += add_m;
-                            triggered = Some((format!("+{add_m} M"), col_mult, false));
-                        }
-                    }
-                    TalismanKind::LingotImperial => {
-                        if self.coins > 0 {
-                            let add_b = [0i64, 2, 4, 6][lv as usize] * self.coins as i64;
-                            base += add_b;
-                            triggered = Some((format!("+{add_b} B"), col_base, false));
-                        }
-                    }
-                    TalismanKind::SablierZen => {
-                        if elapsed_since_last < 3.5 {
-                            let factor = [1.0f64, 1.5, 2.0, 2.5][lv as usize];
-                            mult = ((mult as f64) * factor).round() as i64;
-                            speed_bonus = true;
-                            triggered = Some((format!("x{factor:.1} M!"), col_xmult, true));
-                        }
-                    }
-                    TalismanKind::PhenixCombo => {
-                        if self.combo_mult >= 5 {
-                            let factor = [1.0f64, 2.0, 2.5, 3.5][lv as usize];
-                            mult = ((mult as f64) * factor).round() as i64;
-                            triggered = Some((format!("x{factor:.1} M!"), col_xmult, true));
-                        }
-                    }
-                    TalismanKind::DragonEmpereur => {
-                        if matches!(non_joker_suit, Suit::Dragon | Suit::Season) {
-                            let f = (lv + 1) as i64;
-                            mult *= f;
-                            triggered = Some((format!("x{f} M!"), col_xmult, true));
-                        }
-                    }
-                    TalismanKind::TroneDragon => {
-                        if matches!(non_joker_suit, Suit::Dragon | Suit::Season) || is_triplet_move {
-                            let factor = [1.0f64, 2.5, 3.5, 5.0][lv as usize];
-                            mult = ((mult as f64) * factor).round() as i64;
-                            triggered = Some((format!("x{factor:.1} M!"), col_xmult, true));
-                        }
-                    }
-                    TalismanKind::CouronneChaos => {
-                        if has_joker {
-                            let factor = [1.0f64, 2.0, 2.5, 3.0][lv as usize];
-                            mult = ((mult as f64) * factor).round() as i64;
-                            triggered = Some((format!("x{factor:.1} M!"), col_xmult, true));
-                        }
-                    }
-                    TalismanKind::EtoileCeleste => {
-                        if self.talismans.len() >= 3 {
-                            let f = (lv + 1) as i64;
-                            mult *= f;
-                            triggered = Some((format!("x{f} M!"), col_xmult, true));
-                        }
-                    }
-                    TalismanKind::SceauCombo => {}
-                }
+                } else {
+                    self.eval_single_talisman(
+                        tal,
+                        lv,
+                        mv,
+                        non_joker_suit,
+                        gold_count,
+                        is_triplet_move,
+                        elapsed_since_last,
+                        bag_joker_count,
+                        has_joker,
+                        switched_suit,
+                        active_jade_remaining,
+                        &mut base,
+                        &mut mult,
+                        &mut coins_gained,
+                        &mut speed_bonus,
+                    )
+                };
                 if let Some((badge, color, is_mult_x)) = triggered {
                     steps.push_back(ScoreTriggerStep {
                         source: TriggerSource::Talisman(slot_idx),
@@ -694,6 +939,13 @@ impl AscensionRun {
                         triggered = Some(("+40B x1.5!".to_string(), col_xmult, true));
                     }
                 }
+                RuleSealKind::SceauForge => {
+                    if self.forge_pair_counter.is_multiple_of(3) {
+                        forge_trigger = true;
+                        mult = ((mult as f64) * 1.5).round() as i64;
+                        triggered = Some(("FORGE x1.5!".to_string(), Color::from_rgba(255, 168, 56, 255), true));
+                    }
+                }
                 _ => {}
             }
             if let Some((badge, color, is_mult_x)) = triggered {
@@ -706,6 +958,21 @@ impl AscensionRun {
                     is_mult_x,
                 });
             }
+        }
+
+        // Active Spell Buff: Eclipse Rouge (+150 Base & x3 Mult)
+        if self.eclipse_next_move {
+            self.eclipse_next_move = false;
+            base += 150;
+            mult *= 3;
+            steps.push_back(ScoreTriggerStep {
+                source: TriggerSource::Triplet,
+                badge: "ECLIPSE x3!".to_string(),
+                color: Color::from_rgba(255, 88, 102, 255),
+                running_base: base,
+                running_mult: mult,
+                is_mult_x: true,
+            });
         }
 
         if is_triplet_move {
@@ -723,7 +990,7 @@ impl AscensionRun {
         let total = base * mult;
         self.score += total;
         let new_ratio = (self.score as f64 / self.target.max(1) as f64).clamp(0.0, 1.0);
-        if let Some(boss) = self.boss {
+        if let Some(boss) = self.active_boss() {
             if total >= 300
                 || (prev_ratio < 0.50 && new_ratio >= 0.50)
                 || (prev_ratio < 0.85 && new_ratio >= 0.85)
@@ -764,7 +1031,7 @@ impl AscensionRun {
         if self.score >= self.target && !was_won {
             self.pending_win_celebration = true;
         }
-        (base, mult, total, coins_gained, penalty, speed_bonus)
+        (base, mult, total, coins_gained, penalty, speed_bonus, forge_trigger)
     }
 
     fn is_tallying(&self) -> bool {
@@ -931,6 +1198,11 @@ impl AscensionRun {
                 *p = (*p - dt * 2.2).max(0.0);
             }
         }
+        for p in &mut self.spell_pops {
+            if *p > 0.0 {
+                *p = (*p - dt * 2.2).max(0.0);
+            }
+        }
         if self.boss_flash > 0.0 {
             self.boss_flash = (self.boss_flash - dt * 2.0).max(0.0);
         }
@@ -942,7 +1214,7 @@ impl AscensionRun {
     }
 
     fn refresh_shop_items(&mut self, rng: &mut Rng, meta: &MetaProgress) {
-        let mut items = Vec::with_capacity(4);
+        let mut items = Vec::with_capacity(5);
         let suits = Suit::all();
 
         let available_talismans: Vec<TalismanKind> = TalismanKind::all()
@@ -961,6 +1233,7 @@ impl AscensionRun {
             .filter(|s| s.is_unlocked(meta) && !self.has_seal(*s))
             .collect();
 
+        // Slot 1: Suit Boost
         let s1 = suits[rng.gen_range(suits.len())];
         let act_surcharge = (self.act as i32 - 1).clamp(0, 3);
         items.push(ShopItem {
@@ -986,7 +1259,6 @@ impl AscensionRun {
                 sold: false,
             });
         } else if !available_talismans.is_empty() && self.talismans.len() < 4 {
-            // Rarity-weighted draw (Epic & Legendary odds improve with Act)
             let weights: Vec<usize> = available_talismans
                 .iter()
                 .map(|t| match t.rarity() {
@@ -1024,6 +1296,7 @@ impl AscensionRun {
             });
         }
 
+        // Slot 3: Rule Seal OR extra Talisman
         let can_add_joker = self.bag.joker_count() < 4;
         let joker_price = 7 + self.bag.joker_count() as i32;
         if !available_seals.is_empty() && self.seals.len() < 2 && rng.gen_range(3) != 0 {
@@ -1031,6 +1304,13 @@ impl AscensionRun {
             items.push(ShopItem {
                 offer: ShopOffer::RuleSeal(seal),
                 price: seal.rarity().base_price() + 1,
+                sold: false,
+            });
+        } else if !available_talismans.is_empty() && self.talismans.len() < 4 {
+            let chosen = available_talismans[rng.gen_range(available_talismans.len())];
+            items.push(ShopItem {
+                offer: ShopOffer::Talisman(chosen, 1),
+                price: chosen.rarity().base_price(),
                 sold: false,
             });
         } else if can_add_joker {
@@ -1047,10 +1327,24 @@ impl AscensionRun {
             });
         }
 
-        let bag_offer = match rng.gen_range(4) {
+        // Slot 4: Guaranteed Active Spell offer!
+        let all_spells = SpellKind::all();
+        let sp = all_spells[rng.gen_range(all_spells.len())];
+        items.push(ShopItem {
+            offer: ShopOffer::Spell(sp),
+            price: self.spell_price_for(sp),
+            sold: false,
+        });
+
+        // Slot 5: Bag mod (or extra Spell)
+        let bag_offer = match rng.gen_range(5) {
             0 => (ShopOffer::UpgradeBagGold, 5),
             1 => (ShopOffer::UpgradeBagJade, 5),
             2 if can_add_joker => (ShopOffer::AddJokerPair, joker_price),
+            3 => {
+                let sp2 = all_spells[rng.gen_range(all_spells.len())];
+                (ShopOffer::Spell(sp2), self.spell_price_for(sp2))
+            }
             _ => {
                 let main = [Suit::Bamboo, Suit::Circle, Suit::Character];
                 let rm = main[rng.gen_range(main.len())];
@@ -1093,6 +1387,7 @@ impl AscensionRun {
                 }
             }
             ShopOffer::RuleSeal(_) if self.seals.len() >= 2 => return false,
+            ShopOffer::Spell(_) if self.spells.len() >= self.max_spell_slots() => return false,
             ShopOffer::AddJokerPair if self.bag.joker_count() >= 4 => return false,
             _ => {}
         }
@@ -1122,6 +1417,11 @@ impl AscensionRun {
                     self.seals.push(s);
                 }
             }
+            ShopOffer::Spell(sp) => {
+                if self.spells.len() < self.max_spell_slots() {
+                    self.spells.push(sp);
+                }
+            }
             ShopOffer::UpgradeBagGold => {
                 self.bag.upgrade_normal_pairs(TileMaterial::Gold, 2, rng);
             }
@@ -1146,6 +1446,16 @@ impl AscensionRun {
             }
             if self.defeated_boss_ids.len() >= 6 {
                 self.defeated_boss_ids.clear();
+            }
+            // Catalyseur Runique grants a free random Spell after defeating a Boss!
+            if !self.talismans_silenced()
+                && self.has_talisman(TalismanKind::CatalyseurRunique)
+                && self.spells.len() < self.max_spell_slots()
+            {
+                let all_sp = SpellKind::all();
+                let gift = all_sp[rng.gen_range(all_sp.len())];
+                self.spells.push(gift);
+                meta.mark_spell(gift);
             }
         }
 
@@ -1173,6 +1483,12 @@ impl AscensionRun {
         self.boss_flash = 0.0;
         self.boss_hurt_flash = 0.0;
         self.cascade_streak = 0;
+        self.eclipse_next_move = false;
+        self.align_zen_moves = 0;
+        self.boss_neutralized = false;
+        self.spell_cast_this_round = false;
+        self.forge_pair_counter = 0;
+        self.spell_pops = [0.0; 3];
 
         self.score = 0;
         self.displayed_score = 0.0;
@@ -1240,6 +1556,7 @@ fn new_ascension_board(run: &AscensionRun, rng: &mut Rng) -> Board {
 fn compute_board_metrics(
     board: &Board,
     left_margin: f32,
+    right_margin: f32,
     top_margin: f32,
     bottom_margin: f32,
     shake_x: f32,
@@ -1264,20 +1581,20 @@ fn compute_board_metrics(
     let grid_w_tiles = ((max_x - min_x) as f32) * 0.5;
     let grid_h_tiles = ((max_y - min_y) as f32) * 0.5;
 
-    let avail_w = (sw - left_margin - 56.0).max(320.0);
-    let avail_h = (sh - top_margin - bottom_margin - 26.0).max(200.0);
+    let avail_w = (sw - left_margin - right_margin - 24.0).max(200.0);
+    let avail_h = (sh - top_margin - bottom_margin - 18.0).max(140.0);
 
     let max_tw_by_w = avail_w / (grid_w_tiles + 0.55);
     let max_tw_by_h = (avail_h / (grid_h_tiles + 0.55)) * 0.76;
-    let base_tile_w = max_tw_by_w.min(max_tw_by_h).clamp(24.0, 108.0);
-    let tile_w = (base_tile_w * zoom).clamp(18.0, 150.0);
+    let base_tile_w = max_tw_by_w.min(max_tw_by_h).clamp(16.0, 108.0);
+    let tile_w = (base_tile_w * zoom).clamp(12.0, 150.0);
     let tile_h = tile_w * 1.30;
 
     let total_w = grid_w_tiles * tile_w;
     let total_h = grid_h_tiles * tile_h;
 
     let origin_x = left_margin
-        + (sw - left_margin - total_w) * 0.5
+        + (sw - left_margin - right_margin - total_w) * 0.5
         - (min_x as f32) * (tile_w * 0.5)
         + shake_x
         + pan.x;
@@ -1297,36 +1614,443 @@ fn compute_board_metrics(
     }
 }
 
-/// Checks for newly unlocked combination milestones and spawns celebratory floating notifications.
-fn check_and_notify_unlocks(
-    before: [bool; 10],
-    meta: &MetaProgress,
-    floating_texts: &mut Vec<FloatingText>,
-    sw: f32,
-    sh: f32,
-) -> bool {
-    let mut any_new = false;
-    for (i, cond) in UnlockCondition::all().into_iter().enumerate() {
-        if !before[i] && cond.is_unlocked(meta) {
-            any_new = true;
-            floating_texts.push(FloatingText::new(
-                format!("DEBLOQUE : {} !", cond.reward_text()),
-                sw * 0.5,
-                sh * 0.24 + (i % 3) as f32 * 30.0,
-                Color::from_rgba(255, 224, 96, 255),
-                24.0,
-            ));
-        }
-    }
-    any_new
+/// Snapshot of all unlockable challenges, starters, and classic presets before a meta update.
+#[derive(Clone)]
+struct UnlockSnapshot {
+    conditions: [bool; 16],
+    starters: [bool; 6],
+    presets: [bool; 12],
 }
 
-fn snapshot_unlocks(meta: &MetaProgress) -> [bool; 10] {
-    let mut out = [false; 10];
-    for (i, cond) in UnlockCondition::all().into_iter().enumerate() {
-        out[i] = cond.is_unlocked(meta);
+impl UnlockSnapshot {
+    fn capture(meta: &MetaProgress) -> Self {
+        let mut conditions = [false; 16];
+        for (i, c) in UnlockCondition::all().into_iter().enumerate() {
+            conditions[i] = c.is_unlocked(meta);
+        }
+        let mut starters = [false; 6];
+        for (i, s) in AscensionStarter::all().into_iter().enumerate() {
+            starters[i] = s.is_unlocked(meta.best_act, meta.ascension_wins, meta.total_spells_cast);
+        }
+        let mut presets = [false; 12];
+        for (i, p) in ClassicBoardPreset::all().into_iter().enumerate() {
+            presets[i] = meta.classic_wins >= p.required_wins();
+        }
+        Self {
+            conditions,
+            starters,
+            presets,
+        }
     }
-    out
+}
+
+/// Compares `before` against updated `meta`, appends detailed items to `pending_recap`,
+/// triggers a crisp golden toast banner, and returns whether anything new unlocked.
+fn collect_new_unlocks(
+    before: &UnlockSnapshot,
+    meta: &MetaProgress,
+    pending_recap: &mut Vec<UnlockRecapItem>,
+    unlock_banner: &mut Option<(String, f32)>,
+) -> bool {
+    let mut newly_added: Vec<String> = Vec::new();
+
+    for (i, cond) in UnlockCondition::all().into_iter().enumerate() {
+        if !before.conditions[i] && cond.is_unlocked(meta) {
+            let (reward_title, reward_subtitle, body, accent) = cond.reward_detail();
+            newly_added.push(reward_title.clone());
+            pending_recap.push(UnlockRecapItem {
+                category_label: "DEFI UNLOCK".to_string(),
+                challenge_title: cond.title().to_string(),
+                reward_title,
+                reward_subtitle,
+                body,
+                tip: format!("Condition accomplie : {}", cond.requirement_text()),
+                accent,
+                visual: cond.primary_visual(),
+            });
+        }
+    }
+
+    for (i, st) in AscensionStarter::all().into_iter().enumerate() {
+        let now_open = st.is_unlocked(meta.best_act, meta.ascension_wins, meta.total_spells_cast);
+        if !before.starters[i] && now_open {
+            newly_added.push(st.title().to_string());
+            pending_recap.push(UnlockRecapItem {
+                category_label: "NOUVEAU SET ASCENSION".to_string(),
+                challenge_title: st.subtitle().to_string(),
+                reward_title: st.title().to_string(),
+                reward_subtitle: "Deck de depart debloque !".to_string(),
+                body: st.description().to_string(),
+                tip: format!("Recompense : {}", st.unlock_hint()),
+                accent: Color::from_rgba(168, 128, 252, 255),
+                visual: UnlockVisual::Crest,
+            });
+        }
+    }
+
+    for (i, preset) in ClassicBoardPreset::all().into_iter().enumerate() {
+        let now_open = meta.classic_wins >= preset.required_wins();
+        if !before.presets[i] && now_open {
+            newly_added.push(preset.title().to_string());
+            pending_recap.push(UnlockRecapItem {
+                category_label: "NOUVEAU PLATEAU CLASSIQUE".to_string(),
+                challenge_title: format!("{} tuiles", preset.tile_count()),
+                reward_title: preset.title().to_string(),
+                reward_subtitle: "Disponible dans Plateaux Libres !".to_string(),
+                body: format!("Debloque apres {} victoire(s) en Mode Classique.", preset.required_wins()),
+                tip: "Essayez d'obtenir l'Etoile Puriste sans melange ni indice !".to_string(),
+                accent: Color::from_rgba(88, 224, 152, 255),
+                visual: UnlockVisual::Crest,
+            });
+        }
+    }
+
+    if !newly_added.is_empty() {
+        let msg = if newly_added.len() == 1 {
+            format!("DEBLOQUE : {} !", newly_added[0])
+        } else {
+            format!(
+                "DEBLOQUE ({}) : {} !",
+                newly_added.len(),
+                newly_added[0]
+            )
+        };
+        *unlock_banner = Some((msg, 3.8));
+        true
+    } else {
+        false
+    }
+}
+
+/// Draws the right-flank Active Spell Dock during Ascension gameplay (adapts to compact height).
+/// Returns `(optional_tooltip, optional_clicked_spell_slot)`.
+#[allow(clippy::too_many_arguments)]
+fn draw_spell_dock(
+    assets: &TileAssets,
+    ascension: &AscensionRun,
+    top_h: f32,
+    bottom_h: f32,
+    dock_w: f32,
+    interactive: bool,
+) -> (Option<(f32, f32, String, String, String, Color)>, Option<usize>) {
+    let sw = screen_width();
+    let sh = screen_height();
+    let compact = dock_w < 108.0 || (sh - top_h - bottom_h) < 320.0;
+    let pw = dock_w;
+    let px = sw - pw - if compact { 6.0 } else { 12.0 };
+    let py = top_h + if compact { 6.0 } else { 10.0 };
+    let ph = (sh - top_h - bottom_h - if compact { 12.0 } else { 20.0 }).max(180.0);
+
+    draw_rectangle(px, py, pw, ph, Color::from_rgba(18, 22, 42, 232));
+    draw_rectangle(px, py, pw, 5.0, Color::from_rgba(128, 136, 252, 255));
+    draw_rectangle_lines(px, py, pw, ph, 2.0, Color::from_rgba(148, 162, 248, 195));
+
+    let max_slots = ascension.max_spell_slots();
+    let hdr = format!("SORTS {}/{max_slots}", ascension.spells.len());
+    let hdr_fs = if compact { 14.0 } else { 18.0 };
+    let hd = measure_text(&hdr, None, hdr_fs as u16, 1.0);
+    draw_text(
+        &hdr,
+        px + (pw - hd.width) * 0.5,
+        py + if compact { 20.0 } else { 28.0 },
+        hdr_fs,
+        Color::from_rgba(196, 212, 255, 250),
+    );
+
+    let (mx, my) = mouse_position();
+    let mp = Vec2::new(mx, my);
+    let left_pressed = is_mouse_button_pressed(MouseButton::Left);
+
+    let avail_slot_h = (ph - if compact { 44.0 } else { 96.0 }).max(110.0);
+    let slot_step_max = avail_slot_h / max_slots.max(1) as f32;
+    let gap = if compact { 6.0 } else { 14.0 };
+    let lbl_h = if compact { 10.0 } else { 18.0 };
+    let tile_h: f32 = (slot_step_max - gap - lbl_h)
+        .min(if max_slots >= 3 { 88.0 } else { 104.0 })
+        .max(38.0);
+    let tile_w = (tile_h * 0.77).round().min(pw - 14.0);
+    let start_y = py + if compact { 28.0 } else { 42.0 };
+
+    let mut tooltip: Option<(f32, f32, String, String, String, Color)> = None;
+    let mut cast_slot: Option<usize> = None;
+
+    for slot in 0..max_slots {
+        let tx = px + (pw - tile_w) * 0.5;
+        let ty = start_y + slot as f32 * (tile_h + gap + lbl_h);
+        let rect = Rect::new(tx, ty, tile_w, tile_h);
+        if let Some(&sp) = ascension.spells.get(slot) {
+            let disabled = !interactive
+                || ascension.level_won
+                || ascension.pending_win_celebration
+                || ascension.run_lost;
+            let hov = !disabled && rect.contains(mp);
+            let pop = ascension.spell_pops.get(slot).copied().unwrap_or(0.0);
+            draw_spell_tile_25d(
+                assets,
+                rect,
+                sp.rarity().color(),
+                sp.index(),
+                sp.effect_badge(),
+                pop,
+                hov,
+                disabled,
+            );
+            if !compact {
+                let lbl = if hov { "LANCER !" } else { "Cliquer" };
+                let ld = measure_text(lbl, None, 15, 1.0);
+                draw_text(
+                    lbl,
+                    px + (pw - ld.width) * 0.5,
+                    ty + tile_h + 15.0,
+                    15.0,
+                    if hov {
+                        Color::from_rgba(255, 226, 108, 255)
+                    } else {
+                        Color::from_rgba(182, 198, 240, 215)
+                    },
+                );
+            }
+            if rect.contains(mp) && interactive {
+                tooltip = Some((
+                    px,
+                    ty + tile_h * 0.4,
+                    sp.title().to_string(),
+                    format!("Sort {} (Actif)", sp.rarity().label()),
+                    format!("{}  {}", sp.description(), sp.detailed_tip()),
+                    sp.accent(),
+                ));
+            }
+            if hov && left_pressed {
+                cast_slot = Some(slot);
+            }
+        } else {
+            draw_rectangle(tx, ty, tile_w, tile_h, Color::from_rgba(22, 26, 48, 200));
+            draw_rectangle_lines(tx, ty, tile_w, tile_h, 1.5, Color::from_rgba(104, 118, 178, 165));
+            draw_text(
+                "?",
+                tx + tile_w * 0.5 - 5.0,
+                ty + tile_h * 0.5 + 7.0,
+                if compact { 18.0 } else { 22.0 },
+                Color::from_rgba(116, 130, 184, 170),
+            );
+        }
+    }
+
+    // Active Spell Buff indicator chips near bottom of dock
+    let chip_fs = if compact { 12.0 } else { 15.0 };
+    let chip_h = if compact { 17.0 } else { 22.0 };
+    let mut chip_y = py + ph - 8.0;
+    if ascension.boss_neutralized {
+        draw_rectangle(px + 6.0, chip_y - chip_h, pw - 12.0, chip_h, Color::from_rgba(148, 52, 42, 238));
+        draw_text("BOSS STOP", px + 10.0, chip_y - 4.0, chip_fs, Color::from_rgba(255, 236, 148, 255));
+        chip_y -= chip_h + 4.0;
+    }
+    if ascension.align_zen_moves > 0 {
+        draw_rectangle(px + 6.0, chip_y - chip_h, pw - 12.0, chip_h, Color::from_rgba(32, 118, 98, 238));
+        draw_text(
+            &format!("ZEN x{}", ascension.align_zen_moves),
+            px + 14.0,
+            chip_y - 4.0,
+            chip_fs,
+            Color::from_rgba(196, 255, 236, 255),
+        );
+        chip_y -= chip_h + 4.0;
+    }
+    if ascension.eclipse_next_move {
+        draw_rectangle(px + 6.0, chip_y - chip_h, pw - 12.0, chip_h, Color::from_rgba(156, 36, 56, 242));
+        draw_text("ECLIPSE x3", px + 10.0, chip_y - 4.0, chip_fs, Color::from_rgba(255, 218, 128, 255));
+    }
+
+    (tooltip, cast_slot)
+}
+
+/// Draws a horizontal Active Spell Strip (used on mobile Portrait above the bottom bar).
+fn draw_spell_strip(
+    assets: &TileAssets,
+    ascension: &AscensionRun,
+    strip_y: f32,
+    strip_h: f32,
+    interactive: bool,
+) -> (Option<(f32, f32, String, String, String, Color)>, Option<usize>) {
+    let sw = screen_width();
+    draw_rectangle(6.0, strip_y, sw - 12.0, strip_h, Color::from_rgba(18, 22, 42, 236));
+    draw_rectangle(6.0, strip_y, sw - 12.0, 4.0, Color::from_rgba(128, 136, 252, 255));
+    draw_rectangle_lines(6.0, strip_y, sw - 12.0, strip_h, 1.6, Color::from_rgba(148, 162, 248, 195));
+
+    let max_slots = ascension.max_spell_slots();
+    draw_text(
+        &format!("SORTS {}/{max_slots}", ascension.spells.len()),
+        14.0,
+        strip_y + 24.0,
+        15.0,
+        Color::from_rgba(196, 212, 255, 250),
+    );
+    // Compact buff indicator on the left side under the label
+    let mut bx = 14.0;
+    let by = strip_y + 34.0;
+    if ascension.boss_neutralized {
+        draw_rectangle(bx, by, 72.0, 18.0, Color::from_rgba(148, 52, 42, 240));
+        draw_text("NO BOSS", bx + 5.0, by + 13.0, 13.0, Color::from_rgba(255, 236, 148, 255));
+        bx += 76.0;
+    }
+    if ascension.align_zen_moves > 0 {
+        draw_rectangle(bx, by, 54.0, 18.0, Color::from_rgba(32, 118, 98, 240));
+        draw_text(&format!("ZEN x{}", ascension.align_zen_moves), bx + 5.0, by + 13.0, 13.0, Color::from_rgba(196, 255, 236, 255));
+    } else if ascension.eclipse_next_move {
+        draw_rectangle(bx, by, 68.0, 18.0, Color::from_rgba(156, 36, 56, 242));
+        draw_text("ECL x3", bx + 8.0, by + 13.0, 13.0, Color::from_rgba(255, 218, 128, 255));
+    }
+
+    let mp = Vec2::from(mouse_position());
+    let left_pressed = is_mouse_button_pressed(MouseButton::Left);
+    let tile_h = (strip_h - 14.0).clamp(40.0, 56.0);
+    let tile_w = (tile_h * 0.78).round();
+    let gap = 10.0;
+    let total_w = max_slots as f32 * tile_w + (max_slots.saturating_sub(1)) as f32 * gap;
+    let start_x = sw - 16.0 - total_w;
+    let ty = strip_y + (strip_h - tile_h) * 0.5 + 2.0;
+
+    let mut tooltip = None;
+    let mut cast_slot = None;
+    for slot in 0..max_slots {
+        let tx = start_x + slot as f32 * (tile_w + gap);
+        let rect = Rect::new(tx, ty, tile_w, tile_h);
+        if let Some(&sp) = ascension.spells.get(slot) {
+            let disabled = !interactive
+                || ascension.level_won
+                || ascension.pending_win_celebration
+                || ascension.run_lost;
+            let hov = !disabled && rect.contains(mp);
+            let pop = ascension.spell_pops.get(slot).copied().unwrap_or(0.0);
+            draw_spell_tile_25d(
+                assets,
+                rect,
+                sp.rarity().color(),
+                sp.index(),
+                sp.effect_badge(),
+                pop,
+                hov,
+                disabled,
+            );
+            if rect.contains(mp) && interactive {
+                tooltip = Some((
+                    tx + tile_w * 0.5,
+                    ty,
+                    sp.title().to_string(),
+                    format!("Sort {} (Actif)", sp.rarity().label()),
+                    format!("{}  {}", sp.description(), sp.detailed_tip()),
+                    sp.accent(),
+                ));
+            }
+            if hov && left_pressed {
+                cast_slot = Some(slot);
+            }
+        } else {
+            draw_rectangle(tx, ty, tile_w, tile_h, Color::from_rgba(22, 26, 48, 200));
+            draw_rectangle_lines(tx, ty, tile_w, tile_h, 1.4, Color::from_rgba(104, 118, 178, 165));
+            draw_text("?", tx + tile_w * 0.5 - 5.0, ty + tile_h * 0.5 + 6.0, 18.0, Color::from_rgba(116, 130, 184, 170));
+        }
+    }
+    (tooltip, cast_slot)
+}
+
+/// Draws owned Spells in the Shop header strip with Sell buttons to free slots.
+#[allow(clippy::too_many_arguments)]
+fn draw_shop_spells_tray(
+    assets: &TileAssets,
+    ascension: &mut AscensionRun,
+    sounds: &SoundBank,
+    start_x: f32,
+    start_y: f32,
+    tile_w: f32,
+    tile_h: f32,
+    gap: f32,
+    interactive: bool,
+    flying_tokens: &mut Vec<FlyingToken>,
+) -> (Option<(f32, f32, String, String, String, Color)>, bool) {
+    let mut tooltip = None;
+    let mut sold_any = false;
+    let max_slots = ascension.max_spell_slots();
+    draw_text(
+        &format!("Sorts ({}/{max_slots})", ascension.spells.len()),
+        start_x,
+        start_y - 6.0,
+        15.0,
+        Color::from_rgba(196, 214, 255, 238),
+    );
+    let mp = Vec2::from(mouse_position());
+    let left_pressed = is_mouse_button_pressed(MouseButton::Left);
+    let mut sell_idx: Option<usize> = None;
+
+    for slot in 0..max_slots {
+        let x = start_x + slot as f32 * (tile_w + gap);
+        let rect = Rect::new(x, start_y, tile_w, tile_h);
+        if let Some(&sp) = ascension.spells.get(slot) {
+            let hov = interactive && rect.contains(mp);
+            draw_spell_tile_25d(
+                assets,
+                rect,
+                sp.rarity().color(),
+                sp.index(),
+                sp.effect_badge(),
+                0.0,
+                hov,
+                false,
+            );
+            if hov {
+                tooltip = Some((
+                    x + tile_w * 0.5,
+                    start_y + tile_h,
+                    sp.title().to_string(),
+                    format!("Sort {} (Revente: {} P)", sp.rarity().label(), sp.sell_value()),
+                    format!("{}  {}", sp.description(), sp.detailed_tip()),
+                    sp.accent(),
+                ));
+            }
+            let s_val = sp.sell_value();
+            let sb = Rect::new(x, start_y + tile_h + 4.0, tile_w, 22.0);
+            let shov = interactive && sb.contains(mp);
+            draw_rectangle(
+                sb.x,
+                sb.y,
+                sb.w,
+                sb.h,
+                if shov {
+                    Color::from_rgba(182, 58, 52, 255)
+                } else {
+                    Color::from_rgba(128, 44, 40, 238)
+                },
+            );
+            draw_rectangle_lines(sb.x, sb.y, sb.w, sb.h, 1.0, Color::from_rgba(255, 206, 128, 220));
+            let sl = format!("+{s_val}P");
+            let sd = measure_text(&sl, None, 15, 1.0);
+            draw_text(&sl, sb.x + (sb.w - sd.width) * 0.5, sb.y + 16.0, 15.0, WHITE);
+            if shov && left_pressed {
+                sell_idx = Some(slot);
+            }
+        } else {
+            draw_rectangle(x, start_y, tile_w, tile_h, Color::from_rgba(22, 26, 48, 205));
+            draw_rectangle_lines(x, start_y, tile_w, tile_h, 1.4, Color::from_rgba(104, 118, 178, 165));
+        }
+    }
+
+    if let Some(idx) = sell_idx {
+        let sp = ascension.spells.remove(idx);
+        let gain = sp.sell_value();
+        ascension.coins += gain;
+        sounds.play_shop_buy();
+        FlyingToken::spawn_coins(
+            flying_tokens,
+            start_x + idx as f32 * (tile_w + gap) + tile_w * 0.5,
+            start_y + tile_h * 0.5,
+            150.0,
+            44.0,
+            (gain as usize).min(5),
+        );
+        sold_any = true;
+    }
+
+    (tooltip, sold_any)
 }
 
 /// Draws subtle per-Boss ambient effects behind the tiles during Boss fights.
@@ -1427,23 +2151,26 @@ fn draw_power_tray(
         *drag_seal = None;
     }
 
-    // Subtle ordering caption
+    // Subtle ordering caption (shortened automatically when tile size is compact)
+    let compact_tray = tile_w < 46.0;
     let cap = if silenced {
-        "Talismans BLOQUES (Boss)"
+        "Talismans BLOQUES"
+    } else if compact_tray {
+        if allow_sell { "Talismans | Sceaux" } else { "Ordre G->D" }
     } else if allow_sell {
-        "Glissez pour reordonner (gauche -> droite)  |  Vendez pour faire de la place"
+        "Glissez pour reordonner (G->D) | Vendez ici"
     } else {
         "Ordre gauche -> droite (glisser pour reordonner)"
     };
     draw_text(
         cap,
         start_x,
-        start_y - 7.0,
-        13.0,
+        start_y - if compact_tray { 5.0 } else { 7.0 },
+        if compact_tray { 13.0 } else { 16.0 },
         if silenced {
             Color::from_rgba(255, 118, 108, 240)
         } else {
-            Color::from_rgba(196, 224, 206, 215)
+            Color::from_rgba(196, 224, 206, 225)
         },
     );
 
@@ -1497,7 +2224,7 @@ fn draw_power_tray(
             }
             if allow_sell {
                 let s_val = tal.sell_value(lvl);
-                let sb = Rect::new(x, start_y + tile_h + 4.0, tile_w, 20.0);
+                let sb = Rect::new(x, start_y + tile_h + 4.0, tile_w, 24.0);
                 let shov = interactive && sb.contains(mp);
                 draw_rectangle(
                     sb.x,
@@ -1512,8 +2239,8 @@ fn draw_power_tray(
                 );
                 draw_rectangle_lines(sb.x, sb.y, sb.w, sb.h, 1.0, Color::from_rgba(255, 206, 128, 220));
                 let sl = format!("+{s_val}P");
-                let sd = measure_text(&sl, None, 13, 1.0);
-                draw_text(&sl, sb.x + (sb.w - sd.width) * 0.5, sb.y + 14.0, 13.0, WHITE);
+                let sd = measure_text(&sl, None, 16, 1.0);
+                draw_text(&sl, sb.x + (sb.w - sd.width) * 0.5, sb.y + 17.0, 16.0, WHITE);
                 if shov && left_pressed {
                     sell_talisman_idx = Some(slot);
                 }
@@ -1530,10 +2257,10 @@ fn draw_power_tray(
             );
             draw_text(
                 &format!("{}", slot + 1),
-                x + tile_w * 0.5 - 4.0,
-                start_y + tile_h * 0.5 + 5.0,
-                16.0,
-                Color::from_rgba(92, 118, 102, 150),
+                x + tile_w * 0.5 - 5.0,
+                start_y + tile_h * 0.5 + 6.0,
+                19.0,
+                Color::from_rgba(108, 134, 118, 175),
             );
         }
     }
@@ -1597,7 +2324,7 @@ fn draw_power_tray(
             }
             if allow_sell {
                 let s_val = seal.sell_value();
-                let sb = Rect::new(x, start_y + tile_h + 4.0, tile_w, 20.0);
+                let sb = Rect::new(x, start_y + tile_h + 4.0, tile_w, 24.0);
                 let shov = interactive && sb.contains(mp);
                 draw_rectangle(
                     sb.x,
@@ -1612,8 +2339,8 @@ fn draw_power_tray(
                 );
                 draw_rectangle_lines(sb.x, sb.y, sb.w, sb.h, 1.0, Color::from_rgba(255, 206, 128, 220));
                 let sl = format!("+{s_val}P");
-                let sd = measure_text(&sl, None, 13, 1.0);
-                draw_text(&sl, sb.x + (sb.w - sd.width) * 0.5, sb.y + 14.0, 13.0, WHITE);
+                let sd = measure_text(&sl, None, 16, 1.0);
+                draw_text(&sl, sb.x + (sb.w - sd.width) * 0.5, sb.y + 17.0, 16.0, WHITE);
                 if shov && left_pressed {
                     sell_seal_idx = Some(slot);
                 }
@@ -1630,10 +2357,10 @@ fn draw_power_tray(
             );
             draw_text(
                 "S",
-                x + tile_w * 0.5 - 5.0,
-                start_y + tile_h * 0.5 + 5.0,
-                16.0,
-                Color::from_rgba(156, 122, 166, 155),
+                x + tile_w * 0.5 - 6.0,
+                start_y + tile_h * 0.5 + 6.0,
+                19.0,
+                Color::from_rgba(168, 134, 178, 175),
             );
         }
     }
@@ -1663,13 +2390,13 @@ fn draw_power_tray(
             TriggerSource::Triplet => Rect::new(seal_x0 + tile_w * 0.5, start_y + tile_h * 0.4, tile_w, 24.0),
             _ => continue,
         };
-        let bd = measure_text(badge, None, 15, 1.0);
-        let bw = bd.width + 12.0;
+        let bd = measure_text(badge, None, 19, 1.0);
+        let bw = bd.width + 14.0;
         let bx = anchor_rect.x + (anchor_rect.w - bw) * 0.5;
         let by = anchor_rect.y + anchor_rect.h + 4.0 + float_y;
-        draw_rectangle(bx, by, bw, 22.0, Color::new(0.06, 0.08, 0.07, 0.92 * alpha));
-        draw_rectangle_lines(bx, by, bw, 22.0, 1.8, Color::new(col.r, col.g, col.b, alpha));
-        draw_text(badge, bx + 6.0, by + 16.0, 15.0, Color::new(col.r, col.g, col.b, alpha));
+        draw_rectangle(bx, by, bw, 26.0, Color::new(0.06, 0.08, 0.07, 0.92 * alpha));
+        draw_rectangle_lines(bx, by, bw, 26.0, 1.8, Color::new(col.r, col.g, col.b, alpha));
+        draw_text(badge, bx + 7.0, by + 19.0, 19.0, Color::new(col.r, col.g, col.b, alpha));
     }
 
     if let Some(idx) = sell_talisman_idx {
@@ -1717,8 +2444,8 @@ fn draw_boss_side_panel(
     let sh = screen_height();
     let px = 14.0;
     let py = top_h + 10.0;
-    let pw = 186.0;
-    let ph = (sh - top_h - bottom_h - 20.0).max(320.0);
+    let pw = 214.0;
+    let ph = (sh - top_h - bottom_h - 20.0).max(340.0);
     let ac = boss.aura_color();
     let hurt_shake = (t_now * 52.0).sin() * ascension.boss_hurt_flash * 6.0;
 
@@ -1765,28 +2492,28 @@ fn draw_boss_side_panel(
     draw_centered_wrapped_text(
         boss.persona_name(),
         px + pw * 0.5,
-        py + 148.0,
+        py + 150.0,
         pw - 18.0,
-        20.0,
-        22.0,
+        24.0,
+        26.0,
         Color::from_rgba(255, 230, 152, 255),
     );
     draw_centered_wrapped_text(
         boss.persona_role(),
         px + pw * 0.5,
-        py + 170.0,
+        py + 176.0,
         pw - 18.0,
-        13.0,
-        16.0,
-        Color::from_rgba(232, 186, 174, 230),
+        17.0,
+        20.0,
+        Color::from_rgba(232, 186, 174, 235),
     );
 
     // Boss HP bar (drains as score approaches target)
     let hp_ratio = (1.0 - ascension.displayed_score as f32 / ascension.target.max(1) as f32).clamp(0.0, 1.0);
-    let hp_y = py + 190.0;
+    let hp_y = py + 202.0;
     let hp_w = pw - 26.0;
     let hp_x = px + 13.0;
-    draw_text("PV du Boss", hp_x, hp_y, 13.0, Color::from_rgba(242, 214, 208, 225));
+    draw_text("PV du Boss", hp_x, hp_y, 16.0, Color::from_rgba(242, 214, 208, 235));
     draw_rectangle(hp_x, hp_y + 6.0, hp_w, 14.0, Color::from_rgba(48, 20, 20, 255));
     draw_rectangle(
         hp_x + 2.0,
@@ -1798,26 +2525,26 @@ fn draw_boss_side_panel(
     draw_rectangle_lines(hp_x, hp_y + 6.0, hp_w, 14.0, 1.5, Color::from_rgba(224, 172, 108, 225));
     let hp_left = (ascension.target - ascension.displayed_score.round() as i64).max(0);
     let hp_lbl = format!("{hp_left} restants");
-    let hd = measure_text(&hp_lbl, None, 13, 1.0);
-    draw_text(&hp_lbl, px + (pw - hd.width) * 0.5, hp_y + 34.0, 13.0, Color::from_rgba(255, 206, 142, 240));
+    let hd = measure_text(&hp_lbl, None, 16, 1.0);
+    draw_text(&hp_lbl, px + (pw - hd.width) * 0.5, hp_y + 38.0, 16.0, Color::from_rgba(255, 206, 142, 245));
 
     // Rule summary box
-    let ry = hp_y + 46.0;
-    draw_rectangle(px + 10.0, ry, pw - 20.0, 72.0, Color::from_rgba(40, 18, 20, 225));
-    draw_rectangle_lines(px + 10.0, ry, pw - 20.0, 72.0, 1.2, Color::new(ac.r, ac.g, ac.b, 0.7));
+    let ry = hp_y + 48.0;
+    draw_rectangle(px + 10.0, ry, pw - 20.0, 84.0, Color::from_rgba(40, 18, 20, 225));
+    draw_rectangle_lines(px + 10.0, ry, pw - 20.0, 84.0, 1.2, Color::new(ac.r, ac.g, ac.b, 0.7));
     draw_centered_wrapped_text(
         &boss.description(),
         px + pw * 0.5,
         ry + 24.0,
-        pw - 32.0,
-        14.0,
-        18.0,
+        pw - 28.0,
+        17.0,
+        21.0,
         Color::from_rgba(255, 228, 212, 245),
     );
 
     // Reactive taunt bubble
-    let by = ry + 84.0;
-    let bh = (py + ph - by - 14.0).clamp(72.0, 150.0);
+    let by = ry + 94.0;
+    let bh = (py + ph - by - 12.0).clamp(72.0, 155.0);
     if bh >= 64.0 {
         draw_rectangle(px + 10.0, by, pw - 20.0, bh, Color::from_rgba(16, 26, 24, 236));
         draw_rectangle_lines(px + 10.0, by, pw - 20.0, bh, 1.5, border_col);
@@ -1830,9 +2557,9 @@ fn draw_boss_side_panel(
             taunt,
             px + pw * 0.5,
             by + 28.0,
-            pw - 34.0,
-            13.0,
-            17.0,
+            pw - 28.0,
+            16.0,
+            20.0,
             Color::from_rgba(246, 240, 212, 245),
         );
     }
@@ -1899,12 +2626,66 @@ fn window_conf() -> Conf {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct LayoutProfile {
+    portrait: bool,
+    is_touch: bool,
+    is_pwa: bool,
+    phone_mode: bool,
+}
+
+impl LayoutProfile {
+    fn detect(sw: f32, sh: f32, flags: u32) -> Self {
+        let is_touch = (flags & 1) != 0;
+        let is_mobile_ua = (flags & 2) != 0;
+        let is_pwa = (flags & 4) != 0;
+        let portrait = sh > sw * 1.05;
+        let compact_w = sw < 920.0;
+        let compact_h = sh < 500.0;
+        let phone_mode =
+            portrait || compact_w || compact_h || (is_mobile_ua && sw < 1060.0) || (is_touch && sh < 620.0);
+        Self {
+            portrait,
+            is_touch,
+            is_pwa,
+            phone_mode,
+        }
+    }
+
+    fn device_label(&self) -> &'static str {
+        if self.phone_mode {
+            if self.is_pwa && self.portrait {
+                "Mobile Portrait (PWA)"
+            } else if self.is_pwa {
+                "Mobile Paysage (PWA)"
+            } else if self.portrait {
+                "Mobile Portrait"
+            } else {
+                "Mobile Paysage"
+            }
+        } else if self.is_touch && self.is_pwa {
+            "Tablette / Tactile (PWA)"
+        } else if self.is_touch {
+            "Tactile / Hybride"
+        } else if self.is_pwa {
+            "Bureau / Chromebook (PWA)"
+        } else {
+            "Bureau / Chromebook"
+        }
+    }
+}
+
+const APP_VERSION: &str = "v16";
+
 #[macroquad::main(window_conf)]
 async fn main() {
     let assets = TileAssets::load();
     let mut sounds = SoundBank::init().await;
-    let (mut settings, saved_sound, mut meta) = save::load_state()
-        .unwrap_or_else(|| (VisualSettings::default(), true, MetaProgress::default()));
+    let loaded_save = save::load_state();
+    let (mut settings, saved_sound, mut meta, migrated_from) = match loaded_save {
+        Some(ls) => (ls.settings, ls.sound_enabled, ls.meta, ls.migrated_from),
+        None => (VisualSettings::default(), true, MetaProgress::default(), None),
+    };
     sounds.set_enabled(saved_sound);
 
     let seed = (macroquad::miniquad::date::now() * 1000.0) as u64 ^ 0x517C_C1B7_2722_0A95;
@@ -1915,7 +2696,21 @@ async fn main() {
     let mut selected_info_suit: Option<Suit> = None;
     let mut selected_collection_item: Option<CollectionItem> = None;
     let mut collection_tab = CollectionTab::Talismans;
+    let mut collection_page: usize = 0;
     let mut talisman_filter: Option<TalismanCategory> = None;
+    let mut pending_unlock_recap: Vec<UnlockRecapItem> = Vec::new();
+    let mut recap_active = false;
+    let mut recap_index: usize = 0;
+    let mut recap_anim_t: f32 = 0.0;
+    let mut recap_grace: f32 = 0.0;
+    let mut recap_after_exit: Option<GameState> = None;
+    let mut unlock_banner: Option<(String, f32)> = migrated_from.map(|v| {
+        (
+            format!("Sauvegarde migree (v{v} -> v{}) : historique conserve !", save::CURRENT_SAVE_VERSION),
+            4.5,
+        )
+    });
+    let mut settings_save_feedback: Option<String> = None;
     let mut classic_select_tab = ClassicSelectTab::Journey;
     let mut classic_presets_page: usize = 0;
     let mut selected_classic_mode = ClassicModeKind::Preset(ClassicBoardPreset::MoyenPagode);
@@ -1932,6 +2727,9 @@ async fn main() {
     let mut view_zoom: f32 = 1.0;
     let mut view_pan: Vec2 = Vec2::ZERO;
     let mut pan_drag_prev: Option<Vec2> = None;
+    let mut pinch_prev_dist: Option<f32> = None;
+    let mut pinch_prev_mid: Option<Vec2> = None;
+    let mut touch_gesture_cooldown: f32 = 0.0;
     let mut modal_grace: f32 = 0.0;
 
     let (mut board, mut classic_title) =
@@ -1951,13 +2749,67 @@ async fn main() {
         let dt = get_frame_time().min(0.05);
         let sw = screen_width();
         let sh = screen_height();
+        let layout = LayoutProfile::detect(sw, sh, save::device_info_flags());
+        if touch_gesture_cooldown > 0.0 {
+            touch_gesture_cooldown = (touch_gesture_cooldown - dt).max(0.0);
+        }
 
         if modal_grace > 0.0 {
             modal_grace = (modal_grace - dt).max(0.0);
         }
+        if recap_grace > 0.0 {
+            recap_grace = (recap_grace - dt).max(0.0);
+        }
+        if recap_active && recap_anim_t < 1.0 {
+            recap_anim_t = (recap_anim_t + dt * 3.8).min(1.0);
+        }
+        if let Some((_, ref mut life)) = unlock_banner {
+            *life -= dt;
+            if *life <= 0.0 {
+                unlock_banner = None;
+            }
+        }
+        if let Some(import_res) = save::poll_imported_save() {
+            match import_res {
+                Ok(loaded) => {
+                    settings = loaded.settings;
+                    sounds.set_enabled(loaded.sound_enabled);
+                    meta = loaded.meta;
+                    sounds.play_gong();
+                    settings_save_feedback = Some("Sauvegarde importee avec succes !".to_string());
+                    unlock_banner = Some(("Sauvegarde restauree !".to_string(), 3.8));
+                }
+                Err(err) => {
+                    sounds.play_error();
+                    settings_save_feedback = Some(err.to_string());
+                }
+            }
+        }
 
-        // Camera Zoom & Pan active during board play (when no modal is open)
-        if modal == ActiveModal::None && matches!(state, GameState::Classic | GameState::Ascension) {
+        // Camera Zoom & Pan active during board play (mouse wheel + middle drag + 2-finger touch pinch)
+        if modal == ActiveModal::None && !recap_active && matches!(state, GameState::Classic | GameState::Ascension) {
+            let active_touches = touches();
+            if active_touches.len() >= 2 {
+                let p0 = active_touches[0].position;
+                let p1 = active_touches[1].position;
+                let dist = p0.distance(p1).max(1.0);
+                let mid = (p0 + p1) * 0.5;
+                if let (Some(prev_d), Some(prev_m)) = (pinch_prev_dist, pinch_prev_mid) {
+                    let old_zoom = view_zoom;
+                    let new_zoom = (old_zoom * (dist / prev_d)).clamp(0.45, 2.40);
+                    let ratio = new_zoom / old_zoom;
+                    let anchor = vec2(sw * 0.5, sh * 0.5);
+                    view_pan = (mid - anchor) - (prev_m - anchor - view_pan) * ratio;
+                    view_zoom = new_zoom;
+                }
+                pinch_prev_dist = Some(dist);
+                pinch_prev_mid = Some(mid);
+                touch_gesture_cooldown = 0.22;
+            } else {
+                pinch_prev_dist = None;
+                pinch_prev_mid = None;
+            }
+
             let (_wx, wy) = mouse_wheel();
             if wy.abs() > 0.01 {
                 let old_zoom = view_zoom;
@@ -2041,12 +2893,23 @@ async fn main() {
                     74.0,
                     (payout as usize).min(10),
                 );
+                let before_u = UnlockSnapshot::capture(&meta);
+                meta.best_coins = meta.best_coins.max(ascension.coins);
+                if ascension.boss.is_some() {
+                    meta.total_bosses_defeated += 1;
+                }
                 if ascension.act == 4 && ascension.round_in_act == 3 && !ascension.endless_mode {
                     ascension.run_complete_modal = true;
-                    let before_u = snapshot_unlocks(&meta);
                     meta.ascension_wins += 1;
-                    check_and_notify_unlocks(before_u, &meta, &mut floating_texts, sw, sh);
-                    save::save_state(&settings, sounds.enabled, &meta);
+                }
+                collect_new_unlocks(&before_u, &meta, &mut pending_unlock_recap, &mut unlock_banner);
+                save::save_state(&settings, sounds.enabled, &meta);
+                if ascension.run_complete_modal && !pending_unlock_recap.is_empty() && !recap_active {
+                    recap_active = true;
+                    recap_index = 0;
+                    recap_anim_t = 0.0;
+                    recap_grace = 0.55;
+                    recap_after_exit = None;
                 }
                 modal_grace = 0.75;
                 sounds.play_gong();
@@ -2083,104 +2946,142 @@ async fn main() {
 
         draw_felt_background(&assets);
 
-        let input_blocked = modal != ActiveModal::None;
+        let input_blocked = modal != ActiveModal::None || recap_active;
         let mut pending_tooltip: Option<(f32, f32, String, String, String, Color)> = None;
 
         match state {
             GameState::Menu => {
-                // Clean, crisp hero banner with side-by-side Mode cards and unified bottom utility bar
-                let hero_y = sh * 0.17;
+                let (mx, my) = mouse_position();
+                let stacked = layout.portrait || sw < 740.0;
+                let compact_land = !stacked && sh < 480.0;
+
+                let hero_y = if stacked {
+                    (sh * 0.11).clamp(58.0, 96.0)
+                } else if compact_land {
+                    (sh * 0.16).clamp(48.0, 68.0)
+                } else {
+                    sh * 0.17
+                };
                 let title = "MAHJATRO";
-                let title_fs = (sh * 0.125).clamp(54.0, 96.0);
+                let title_fs = if stacked {
+                    (sw * 0.14).clamp(44.0, 72.0)
+                } else if compact_land {
+                    (sh * 0.13).clamp(42.0, 56.0)
+                } else {
+                    (sh * 0.125).clamp(54.0, 96.0)
+                };
                 let t_dims = measure_text(title, None, title_fs as u16, 1.0);
                 let tx = (sw - t_dims.width) * 0.5;
-                draw_text(
-                    title,
-                    tx + 4.0,
-                    hero_y + 5.0,
-                    title_fs,
-                    Color::from_rgba(4, 14, 10, 200),
-                );
-                draw_text(
-                    title,
-                    tx,
-                    hero_y,
-                    title_fs,
-                    Color::from_rgba(255, 218, 98, 255),
-                );
+                draw_text(title, tx + 4.0, hero_y + 5.0, title_fs, Color::from_rgba(4, 14, 10, 200));
+                draw_text(title, tx, hero_y, title_fs, Color::from_rgba(255, 218, 98, 255));
 
-                let sub = "Mahjong Solitaire 2.5D Zen  -  Edition Roguelite";
-                let s_dims = measure_text(sub, None, 22, 1.0);
-                draw_text(
+                let sub = if stacked {
+                    "Mahjong Solitaire 2.5D - Roguelite"
+                } else {
+                    "Mahjong Solitaire 2.5D Zen  -  Edition Roguelite"
+                };
+                let sub_fs = if stacked { 19.0 } else if compact_land { 20.0 } else { 26.0 };
+                draw_centered_wrapped_text(
                     sub,
-                    (sw - s_dims.width) * 0.5,
-                    hero_y + 34.0,
-                    22.0,
-                    Color::from_rgba(218, 236, 224, 235),
+                    sw * 0.5,
+                    hero_y + if compact_land { 26.0 } else { 34.0 },
+                    sw - 32.0,
+                    sub_fs,
+                    sub_fs + 4.0,
+                    Color::from_rgba(218, 236, 224, 240),
                 );
 
-                // Two large side-by-side Mode Cards
-                let card_gap = 28.0;
-                let card_w = (sw * 0.34).clamp(320.0, 440.0);
-                let card_h = (sh * 0.35).clamp(220.0, 268.0);
-                let total_cw = card_w * 2.0 + card_gap;
-                let cx1 = (sw - total_cw) * 0.5;
-                let cx2 = cx1 + card_w + card_gap;
-                let card_y = (hero_y + 68.0).min(sh * 0.33);
-                let (mx, my) = mouse_position();
+                // Mode Cards: stacked vertically on portrait/narrow, side-by-side otherwise
+                let (c1, c2, card_y_end) = if stacked {
+                    let card_w = (sw - 36.0).clamp(260.0, 500.0);
+                    let avail_h = (sh - (hero_y + 58.0) - 182.0).max(320.0);
+                    let card_gap = 16.0;
+                    let card_h = ((avail_h - card_gap) * 0.5).clamp(164.0, 235.0);
+                    let cx = (sw - card_w) * 0.5;
+                    let cy1 = hero_y + 58.0;
+                    let cy2 = cy1 + card_h + card_gap;
+                    (
+                        Rect::new(cx, cy1, card_w, card_h),
+                        Rect::new(cx, cy2, card_w, card_h),
+                        cy2 + card_h,
+                    )
+                } else {
+                    let card_gap = if compact_land { 18.0 } else { 28.0 };
+                    let card_w = ((sw - 64.0 - card_gap) * 0.5).min((sw * 0.36).clamp(320.0, 470.0));
+                    let card_h = if compact_land {
+                        (sh - (hero_y + 44.0) - 96.0).clamp(155.0, 198.0)
+                    } else {
+                        (sh * 0.38).clamp(245.0, 295.0)
+                    };
+                    let total_cw = card_w * 2.0 + card_gap;
+                    let cx1 = (sw - total_cw) * 0.5;
+                    let cx2 = cx1 + card_w + card_gap;
+                    let cy = if compact_land {
+                        hero_y + 44.0
+                    } else {
+                        (hero_y + 68.0).min(sh * 0.33)
+                    };
+                    (
+                        Rect::new(cx1, cy, card_w, card_h),
+                        Rect::new(cx2, cy, card_w, card_h),
+                        cy + card_h,
+                    )
+                };
 
-                let c1 = Rect::new(cx1, card_y, card_w, card_h);
-                let c2 = Rect::new(cx2, card_y, card_w, card_h);
                 let hov1 = !input_blocked && c1.contains(Vec2::new(mx, my));
                 let hov2 = !input_blocked && c2.contains(Vec2::new(mx, my));
+                let compact_card = c1.h < 210.0;
 
                 // Classic Card
                 draw_rectangle(c1.x + 6.0, c1.y + 7.0, c1.w, c1.h, Color::from_rgba(4, 12, 8, 155));
                 draw_rectangle(c1.x, c1.y, c1.w, c1.h, if hov1 { Color::from_rgba(32, 74, 54, 252) } else { Color::from_rgba(22, 52, 38, 245) });
-                draw_rectangle(c1.x, c1.y, c1.w, 10.0, Color::from_rgba(78, 218, 132, 255));
+                draw_rectangle(c1.x, c1.y, c1.w, if compact_card { 7.0 } else { 10.0 }, Color::from_rgba(78, 218, 132, 255));
                 draw_rectangle_lines(c1.x, c1.y, c1.w, c1.h, if hov1 { 3.5 } else { 2.0 }, if hov1 { Color::from_rgba(255, 224, 106, 255) } else { Color::from_rgba(148, 206, 168, 200) });
-                draw_centered_wrapped_text("ZEN & PROGRESSION", c1.x + c1.w * 0.5, c1.y + 38.0, c1.w - 30.0, 14.0, 18.0, Color::from_rgba(154, 236, 186, 235));
-                draw_centered_wrapped_text("Mode Classique", c1.x + c1.w * 0.5, c1.y + 74.0, c1.w - 30.0, 30.0, 34.0, Color::from_rgba(255, 242, 196, 255));
+                draw_centered_wrapped_text("ZEN & PROGRESSION", c1.x + c1.w * 0.5, c1.y + if compact_card { 25.0 } else { 38.0 }, c1.w - 24.0, if compact_card { 14.0 } else { 18.0 }, 18.0, Color::from_rgba(154, 236, 186, 235));
+                draw_centered_wrapped_text("Mode Classique", c1.x + c1.w * 0.5, c1.y + if compact_card { 54.0 } else { 78.0 }, c1.w - 24.0, if compact_card { 26.0 } else { 34.0 }, 34.0, Color::from_rgba(255, 242, 196, 255));
                 draw_centered_wrapped_text(
                     "Parcours infini, Defi du Jour et 12 formes solvables avec chronometre et records.",
                     c1.x + c1.w * 0.5,
-                    c1.y + 114.0,
-                    c1.w - 42.0,
-                    16.0,
-                    21.0,
-                    Color::from_rgba(218, 236, 224, 235),
+                    c1.y + if compact_card { 78.0 } else { 122.0 },
+                    c1.w - 28.0,
+                    if compact_card { 15.0 } else { 20.0 },
+                    if compact_card { 18.0 } else { 25.0 },
+                    Color::from_rgba(218, 236, 224, 240),
                 );
-                draw_rectangle(c1.x + 20.0, c1.y + c1.h - 62.0, c1.w - 40.0, 42.0, Color::from_rgba(14, 34, 26, 210));
+                let pill_h = if compact_card { 34.0 } else { 44.0 };
+                let pill_y = c1.y + c1.h - pill_h - if compact_card { 10.0 } else { 18.0 };
+                draw_rectangle(c1.x + 14.0, pill_y, c1.w - 28.0, pill_h, Color::from_rgba(14, 34, 26, 210));
                 draw_centered_wrapped_text(
                     &format!(
                         "Niv. {}  |  {} vict.  |  {} * Puriste",
                         meta.classic_journey_level, meta.classic_wins, meta.classic_purist_stars
                     ),
                     c1.x + c1.w * 0.5,
-                    c1.y + c1.h - 35.0,
-                    c1.w - 50.0,
-                    15.0,
-                    18.0,
+                    pill_y + pill_h * 0.65,
+                    c1.w - 36.0,
+                    if compact_card { 16.0 } else { 19.0 },
+                    20.0,
                     Color::from_rgba(132, 238, 174, 245),
                 );
 
                 // Ascension Card
                 draw_rectangle(c2.x + 6.0, c2.y + 7.0, c2.w, c2.h, Color::from_rgba(4, 12, 8, 155));
                 draw_rectangle(c2.x, c2.y, c2.w, c2.h, if hov2 { Color::from_rgba(88, 36, 36, 252) } else { Color::from_rgba(58, 26, 26, 245) });
-                draw_rectangle(c2.x, c2.y, c2.w, 10.0, Color::from_rgba(238, 128, 72, 255));
+                draw_rectangle(c2.x, c2.y, c2.w, if compact_card { 7.0 } else { 10.0 }, Color::from_rgba(238, 128, 72, 255));
                 draw_rectangle_lines(c2.x, c2.y, c2.w, c2.h, if hov2 { 3.5 } else { 2.0 }, if hov2 { Color::from_rgba(255, 224, 106, 255) } else { Color::from_rgba(224, 158, 134, 200) });
-                draw_centered_wrapped_text("ROGUELITE & COMBOS", c2.x + c2.w * 0.5, c2.y + 38.0, c2.w - 30.0, 14.0, 18.0, Color::from_rgba(255, 198, 156, 235));
-                draw_centered_wrapped_text("Mode Ascension", c2.x + c2.w * 0.5, c2.y + 74.0, c2.w - 30.0, 30.0, 34.0, Color::from_rgba(255, 242, 196, 255));
+                draw_centered_wrapped_text("ROGUELITE & COMBOS", c2.x + c2.w * 0.5, c2.y + if compact_card { 25.0 } else { 38.0 }, c2.w - 24.0, if compact_card { 14.0 } else { 18.0 }, 18.0, Color::from_rgba(255, 198, 156, 235));
+                draw_centered_wrapped_text("Mode Ascension", c2.x + c2.w * 0.5, c2.y + if compact_card { 54.0 } else { 78.0 }, c2.w - 24.0, if compact_card { 26.0 } else { 34.0 }, 34.0, Color::from_rgba(255, 242, 196, 255));
                 draw_centered_wrapped_text(
-                    "5 starters, 20 Talismans evolutifs (Niv.1-3), 8 Sceaux, Jokers et 6 Boss incarnes.",
+                    "6 starters, 30 Talismans, 12 Sceaux, 10 Sorts et 6 Boss incarnes.",
                     c2.x + c2.w * 0.5,
-                    c2.y + 114.0,
-                    c2.w - 42.0,
-                    16.0,
-                    21.0,
-                    Color::from_rgba(242, 226, 220, 235),
+                    c2.y + if compact_card { 84.0 } else { 122.0 },
+                    c2.w - 28.0,
+                    if compact_card { 16.0 } else { 20.0 },
+                    if compact_card { 19.0 } else { 25.0 },
+                    Color::from_rgba(242, 226, 220, 240),
                 );
-                draw_rectangle(c2.x + 20.0, c2.y + c2.h - 62.0, c2.w - 40.0, 42.0, Color::from_rgba(34, 14, 16, 210));
+                let pill_y2 = c2.y + c2.h - pill_h - if compact_card { 10.0 } else { 18.0 };
+                draw_rectangle(c2.x + 14.0, pill_y2, c2.w - 28.0, pill_h, Color::from_rgba(34, 14, 16, 210));
                 draw_centered_wrapped_text(
                     &format!(
                         "Acte max {}  |  {} vict.  |  Codex {}/{}",
@@ -2190,10 +3091,10 @@ async fn main() {
                         MetaProgress::total_codex_count()
                     ),
                     c2.x + c2.w * 0.5,
-                    c2.y + c2.h - 35.0,
-                    c2.w - 50.0,
-                    15.0,
-                    18.0,
+                    pill_y2 + pill_h * 0.65,
+                    c2.w - 36.0,
+                    if compact_card { 16.0 } else { 19.0 },
+                    20.0,
                     Color::from_rgba(255, 208, 118, 245),
                 );
 
@@ -2207,28 +3108,48 @@ async fn main() {
                     }
                 }
 
-                // Clean 4-button utility bar below Mode Cards
-                let util_gap = 14.0;
-                let util_w = ((total_cw - util_gap * 3.0) / 4.0).clamp(155.0, 220.0);
-                let total_uw = util_w * 4.0 + util_gap * 3.0;
-                let ux = (sw - total_uw) * 0.5;
-                let uy = card_y + card_h + 28.0;
+                // Utility bar: 2x2 grid on portrait/narrow, 1x4 row otherwise
+                let (util_rects, _) = if stacked {
+                    let g = 12.0;
+                    let w = ((c1.w - g) * 0.5).clamp(120.0, 240.0);
+                    let h = 48.0;
+                    let x0 = (sw - (w * 2.0 + g)) * 0.5;
+                    let y0 = (card_y_end + 22.0).min(sh - 154.0);
+                    (
+                        [
+                            Rect::new(x0, y0, w, h),
+                            Rect::new(x0 + w + g, y0, w, h),
+                            Rect::new(x0, y0 + h + g, w, h),
+                            Rect::new(x0 + w + g, y0 + h + g, w, h),
+                        ],
+                        true,
+                    )
+                } else {
+                    let total_cw = c2.x + c2.w - c1.x;
+                    let g = 12.0;
+                    let w = ((total_cw - g * 3.0) / 4.0).clamp(138.0, 220.0);
+                    let h = if compact_land { 42.0 } else { 50.0 };
+                    let total_uw = w * 4.0 + g * 3.0;
+                    let x0 = (sw - total_uw) * 0.5;
+                    let y0 = (card_y_end + if compact_land { 14.0 } else { 28.0 }).min(sh - h - 38.0);
+                    (
+                        [
+                            Rect::new(x0, y0, w, h),
+                            Rect::new(x0 + w + g, y0, w, h),
+                            Rect::new(x0 + (w + g) * 2.0, y0, w, h),
+                            Rect::new(x0 + (w + g) * 3.0, y0, w, h),
+                        ],
+                        false,
+                    )
+                };
 
-                let info_btn = Button::new(
-                    Rect::new(ux, uy, util_w, 50.0),
-                    "Familles",
-                    Color::from_rgba(44, 86, 108, 255),
-                );
+                let info_btn = Button::new(util_rects[0], "Familles", Color::from_rgba(44, 86, 108, 255));
                 let coll_btn = Button::new(
-                    Rect::new(ux + util_w + util_gap, uy, util_w, 50.0),
+                    util_rects[1],
                     format!("Codex ({}/{})", meta.total_codex_seen(), MetaProgress::total_codex_count()),
                     Color::from_rgba(112, 62, 134, 255),
                 );
-                let set_btn = Button::new(
-                    Rect::new(ux + (util_w + util_gap) * 2.0, uy, util_w, 50.0),
-                    "Parametres",
-                    Color::from_rgba(88, 78, 54, 255),
-                );
+                let set_btn = Button::new(util_rects[2], "Parametres", Color::from_rgba(88, 78, 54, 255));
 
                 if !input_blocked {
                     if info_btn.draw_and_check() {
@@ -2251,86 +3172,119 @@ async fn main() {
                     let _ = set_btn.draw_and_check();
                 }
 
-                draw_radio_button(
-                    Rect::new(ux + (util_w + util_gap) * 3.0, uy, util_w, 50.0),
-                    &mut sounds,
-                    !input_blocked,
-                );
+                draw_radio_button(util_rects[3], &mut sounds, !input_blocked);
 
+                let footer = if stacked {
+                    format!(
+                        "Save v{} | {} Unlock | {} | {APP_VERSION}",
+                        save::CURRENT_SAVE_VERSION,
+                        UnlockCondition::all().len(),
+                        layout.device_label()
+                    )
+                } else {
+                    format!(
+                        "Sauvegarde locale v{}  |  {} Defis Unlock  |  {}  |  Mahjatro {APP_VERSION}",
+                        save::CURRENT_SAVE_VERSION,
+                        UnlockCondition::all().len(),
+                        layout.device_label()
+                    )
+                };
                 draw_centered_wrapped_text(
-                    "Progression et records sauvegardes automatiquement en local  |  Defis Unlock : 10 paliers a debloquer",
+                    &footer,
                     sw * 0.5,
-                    sh - 26.0,
-                    sw - 60.0,
-                    15.0,
-                    18.0,
-                    Color::from_rgba(196, 218, 202, 205),
+                    sh - 18.0,
+                    sw - 24.0,
+                    if stacked { 14.0 } else { 18.0 },
+                    20.0,
+                    Color::from_rgba(196, 218, 202, 220),
                 );
             }
 
             GameState::ClassicSelect => {
-                let top_h = 74.0;
+                let compact_cs = layout.phone_mode || sw < 920.0 || sh < 480.0;
+                let portrait_cs = layout.portrait || sw < 680.0;
+                let margin_x = if compact_cs { 14.0 } else { 48.0 };
+                let top_h = if portrait_cs { 72.0 } else if compact_cs { 56.0 } else { 74.0 };
                 draw_top_bar_bg(sw, top_h);
                 draw_text(
-                    "Mode Classique - Choisissez votre chemin",
-                    24.0,
-                    34.0,
-                    26.0,
+                    if portrait_cs {
+                        "Mode Classique"
+                    } else {
+                        "Mode Classique - Choisissez votre chemin"
+                    },
+                    margin_x,
+                    if compact_cs && !portrait_cs { 25.0 } else { 32.0 },
+                    if compact_cs { 21.0 } else { 28.0 },
                     Color::from_rgba(255, 222, 108, 255),
                 );
+                let unlocked_presets_cnt = ClassicBoardPreset::all()
+                    .iter()
+                    .filter(|p| meta.classic_wins >= p.required_wins())
+                    .count();
                 draw_text(
-                    &format!(
-                        "Victoires : {}   |   Etoiles Puriste : {} *   |   Serie Jour : {} j   |   Plateaux debloques : {} / 12",
-                        meta.classic_wins,
-                        meta.classic_purist_stars,
-                        meta.daily_streak,
-                        ClassicBoardPreset::all()
-                            .iter()
-                            .filter(|p| meta.classic_wins >= p.required_wins())
-                            .count()
-                    ),
-                    24.0,
-                    60.0,
-                    16.0,
-                    Color::from_rgba(214, 236, 220, 240),
+                    &if portrait_cs {
+                        format!(
+                            "V: {} | *: {} | Serie: {}j | {}/12",
+                            meta.classic_wins, meta.classic_purist_stars, meta.daily_streak, unlocked_presets_cnt
+                        )
+                    } else {
+                        format!(
+                            "Vict.: {}  |  Etoiles Puriste: {} *  |  Serie: {} j  |  Plateaux: {}/12",
+                            meta.classic_wins, meta.classic_purist_stars, meta.daily_streak, unlocked_presets_cnt
+                        )
+                    },
+                    margin_x,
+                    if compact_cs && !portrait_cs { 46.0 } else { 58.0 },
+                    if compact_cs { 15.0 } else { 19.0 },
+                    Color::from_rgba(214, 236, 220, 245),
                 );
 
                 // Top-right progress bar up to 15 wins
-                let mb_x = sw - 280.0;
-                let mb_y = 20.0;
-                let mb_w = 252.0;
-                let mb_h = 18.0;
-                draw_rectangle(mb_x, mb_y, mb_w, mb_h, Color::from_rgba(26, 42, 36, 255));
-                let pct = (meta.classic_wins as f32 / 15.0).clamp(0.0, 1.0);
-                draw_rectangle(
-                    mb_x + 2.0,
-                    mb_y + 2.0,
-                    (mb_w - 4.0) * pct,
-                    mb_h - 4.0,
-                    Color::from_rgba(72, 214, 128, 255),
-                );
-                draw_rectangle_lines(mb_x, mb_y, mb_w, mb_h, 2.0, Color::from_rgba(218, 188, 96, 225));
-                draw_text(
-                    &format!("Palier Ultime : {} / 15 vict.", meta.classic_wins.min(15)),
-                    mb_x + 34.0,
-                    mb_y + 38.0,
-                    15.0,
-                    Color::from_rgba(255, 226, 124, 240),
-                );
+                if !portrait_cs {
+                    let mb_w = if compact_cs { 160.0 } else { 252.0 };
+                    let mb_x = sw - mb_w - margin_x;
+                    let mb_y = if compact_cs { 12.0 } else { 20.0 };
+                    let mb_h = if compact_cs { 14.0 } else { 18.0 };
+                    draw_rectangle(mb_x, mb_y, mb_w, mb_h, Color::from_rgba(26, 42, 36, 255));
+                    let pct = (meta.classic_wins as f32 / 15.0).clamp(0.0, 1.0);
+                    draw_rectangle(
+                        mb_x + 2.0,
+                        mb_y + 2.0,
+                        (mb_w - 4.0) * pct,
+                        mb_h - 4.0,
+                        Color::from_rgba(72, 214, 128, 255),
+                    );
+                    draw_rectangle_lines(mb_x, mb_y, mb_w, mb_h, 2.0, Color::from_rgba(218, 188, 96, 225));
+                    draw_text(
+                        &format!("Palier: {}/15", meta.classic_wins.min(15)),
+                        mb_x + if compact_cs { 30.0 } else { 56.0 },
+                        mb_y + if compact_cs { 30.0 } else { 40.0 },
+                        if compact_cs { 14.0 } else { 18.0 },
+                        Color::from_rgba(255, 226, 124, 245),
+                    );
+                }
 
                 // 3 unmistakable Path Tabs
-                let tab_y = top_h + 14.0;
-                let tab_h = 52.0;
-                let tab_gap = 16.0;
-                let tab_w = (sw - 96.0 - tab_gap * 2.0) / 3.0;
-                let tabs_info = [
-                    (ClassicSelectTab::Journey, "1. Parcours Infini", Color::from_rgba(44, 134, 82, 255)),
-                    (ClassicSelectTab::Daily, "2. Defi du Jour", Color::from_rgba(122, 66, 158, 255)),
-                    (ClassicSelectTab::Presets, "3. Plateaux Libres (12)", Color::from_rgba(54, 102, 136, 255)),
-                ];
+                let tab_y = top_h + if compact_cs { 8.0 } else { 14.0 };
+                let tab_h = if compact_cs { 40.0 } else { 56.0 };
+                let tab_gap = if compact_cs { 8.0 } else { 16.0 };
+                let tab_w = (sw - margin_x * 2.0 - tab_gap * 2.0) / 3.0;
+                let tabs_info = if portrait_cs {
+                    [
+                        (ClassicSelectTab::Journey, "1. Parcours", Color::from_rgba(44, 134, 82, 255)),
+                        (ClassicSelectTab::Daily, "2. Jour", Color::from_rgba(122, 66, 158, 255)),
+                        (ClassicSelectTab::Presets, "3. Plateaux", Color::from_rgba(54, 102, 136, 255)),
+                    ]
+                } else {
+                    [
+                        (ClassicSelectTab::Journey, "1. Parcours Infini", Color::from_rgba(44, 134, 82, 255)),
+                        (ClassicSelectTab::Daily, "2. Defi du Jour", Color::from_rgba(122, 66, 158, 255)),
+                        (ClassicSelectTab::Presets, "3. Plateaux Libres (12)", Color::from_rgba(54, 102, 136, 255)),
+                    ]
+                };
                 let (mx, my) = mouse_position();
                 for (i, (t_kind, t_lbl, t_col)) in tabs_info.iter().enumerate() {
-                    let rect = Rect::new(48.0 + i as f32 * (tab_w + tab_gap), tab_y, tab_w, tab_h);
+                    let rect = Rect::new(margin_x + i as f32 * (tab_w + tab_gap), tab_y, tab_w, tab_h);
                     let active = classic_select_tab == *t_kind;
                     let hov = !input_blocked && rect.contains(Vec2::new(mx, my));
                     draw_rectangle(
@@ -2351,16 +3305,17 @@ async fn main() {
                         rect.y,
                         rect.w,
                         rect.h,
-                        if active { 3.2 } else { 1.6 },
+                        if active { 3.0 } else { 1.6 },
                         if active { Color::from_rgba(255, 224, 106, 255) } else { Color::from_rgba(136, 158, 142, 180) },
                     );
-                    let ld = measure_text(t_lbl, None, 21, 1.0);
+                    let t_fs = if compact_cs { 16.0 } else { 24.0 };
+                    let ld = measure_text(t_lbl, None, t_fs as u16, 1.0);
                     draw_text(
                         t_lbl,
                         rect.x + (rect.w - ld.width) * 0.5,
-                        rect.y + 33.0,
-                        21.0,
-                        if active { WHITE } else { Color::from_rgba(208, 226, 214, 230) },
+                        rect.y + tab_h * 0.65,
+                        t_fs,
+                        if active { WHITE } else { Color::from_rgba(208, 226, 214, 235) },
                     );
                     if hov && is_mouse_button_pressed(MouseButton::Left) {
                         sounds.play_ui_click();
@@ -2368,48 +3323,55 @@ async fn main() {
                     }
                 }
 
-                let body_top = tab_y + tab_h + 18.0;
-                let body_h = (sh - body_top - 78.0).max(260.0);
+                let body_top = tab_y + tab_h + if compact_cs { 10.0 } else { 18.0 };
+                let body_h = (sh - body_top - if compact_cs { 54.0 } else { 78.0 }).max(180.0);
 
                 match classic_select_tab {
                     ClassicSelectTab::Journey => {
                         let (j_play, j_stones, _jt, j_name) =
                             classic_journey_config(meta.classic_journey_level);
-                        // Main Journey hero box
-                        let card_h = 152.0;
-                        draw_rectangle(48.0, body_top, sw - 96.0, card_h, Color::from_rgba(20, 52, 40, 246));
-                        draw_rectangle(48.0, body_top, 10.0, card_h, Color::from_rgba(88, 226, 138, 255));
-                        draw_rectangle_lines(48.0, body_top, sw - 96.0, card_h, 2.2, Color::from_rgba(222, 198, 106, 235));
+                        let card_h = if portrait_cs { 200.0 } else if compact_cs { 108.0 } else { 168.0 };
+                        draw_rectangle(margin_x, body_top, sw - margin_x * 2.0, card_h, Color::from_rgba(20, 52, 40, 246));
+                        draw_rectangle(margin_x, body_top, 8.0, card_h, Color::from_rgba(88, 226, 138, 255));
+                        draw_rectangle_lines(margin_x, body_top, sw - margin_x * 2.0, card_h, 2.2, Color::from_rgba(222, 198, 106, 235));
+                        let text_x = margin_x + 20.0;
                         draw_text(
-                            &format!("ETAPE ACTUELLE : NIVEAU {}  -  {}", meta.classic_journey_level, j_name),
-                            74.0,
-                            body_top + 40.0,
-                            27.0,
+                            &format!("NIVEAU {} - {}", meta.classic_journey_level, j_name),
+                            text_x,
+                            body_top + if compact_cs { 30.0 } else { 42.0 },
+                            if portrait_cs { 22.0 } else if compact_cs { 21.0 } else { 29.0 },
                             Color::from_rgba(255, 228, 118, 255),
                         );
                         draw_text(
                             &format!(
-                                "{} tuiles jouables  |  {} bloc(s) de beton  |  2 melanges max (100% solvable sans melange)",
+                                "{} tuiles | {} beton | 2 melanges max",
                                 j_play.len(),
                                 j_stones.len()
                             ),
-                            74.0,
-                            body_top + 76.0,
-                            18.0,
-                            Color::from_rgba(222, 240, 228, 240),
+                            text_x,
+                            body_top + if portrait_cs { 62.0 } else if compact_cs { 58.0 } else { 84.0 },
+                            if compact_cs { 16.0 } else { 21.0 },
+                            Color::from_rgba(222, 240, 228, 245),
                         );
                         draw_text(
                             &format!(
-                                "Record Parcours : {}   |   0 melange + 0 indice = Etoile Puriste *",
+                                "Record : {} | 0 mel.+ind. = Etoile *",
                                 format_duration(meta.classic_journey_best_secs)
                             ),
-                            74.0,
-                            body_top + 112.0,
-                            17.0,
-                            Color::from_rgba(154, 240, 192, 235),
+                            text_x,
+                            body_top + if portrait_cs { 92.0 } else if compact_cs { 84.0 } else { 124.0 },
+                            if compact_cs { 15.0 } else { 20.0 },
+                            Color::from_rgba(154, 240, 192, 240),
                         );
+                        let jb_rect = if portrait_cs {
+                            Rect::new(margin_x + 18.0, body_top + card_h - 68.0, sw - margin_x * 2.0 - 36.0, 50.0)
+                        } else if compact_cs {
+                            Rect::new(sw - margin_x - 188.0, body_top + 28.0, 170.0, 52.0)
+                        } else {
+                            Rect::new(sw - 294.0, body_top + 44.0, 220.0, 64.0)
+                        };
                         let mut b_journey = Button::new(
-                            Rect::new(sw - 294.0, body_top + 44.0, 220.0, 64.0),
+                            jb_rect,
                             format!("Jouer Niveau {}", meta.classic_journey_level),
                             Color::from_rgba(36, 134, 82, 255),
                         );
@@ -2440,25 +3402,32 @@ async fn main() {
                             state = GameState::Classic;
                         }
 
-                        // Visual 10-node horizontal Roadmap below
-                        let map_y = body_top + card_h + 26.0;
-                        let map_h = (body_h - card_h - 26.0).max(160.0);
-                        draw_rectangle(48.0, map_y, sw - 96.0, map_h, Color::from_rgba(14, 30, 24, 232));
-                        draw_rectangle_lines(48.0, map_y, sw - 96.0, map_h, 1.8, Color::from_rgba(132, 162, 144, 175));
+                        // Visual Roadmap below (5 nodes on portrait, 10 on landscape/desktop)
+                        let map_y = body_top + card_h + if compact_cs { 10.0 } else { 26.0 };
+                        let map_h = (body_h - card_h - if compact_cs { 10.0 } else { 26.0 }).max(100.0);
+                        draw_rectangle(margin_x, map_y, sw - margin_x * 2.0, map_h, Color::from_rgba(14, 30, 24, 232));
+                        draw_rectangle_lines(margin_x, map_y, sw - margin_x * 2.0, map_h, 1.8, Color::from_rgba(132, 162, 144, 175));
                         draw_text(
-                            "Feuille de route du Parcours (cliquez une etape debloquee pour la jouer)",
-                            70.0,
-                            map_y + 30.0,
-                            18.0,
+                            if portrait_cs {
+                                "Feuille de route (etapes)"
+                            } else {
+                                "Feuille de route du Parcours (cliquez une etape debloquee pour la jouer)"
+                            },
+                            margin_x + 16.0,
+                            map_y + if compact_cs { 22.0 } else { 32.0 },
+                            if compact_cs { 15.0 } else { 22.0 },
                             Color::from_rgba(255, 224, 128, 245),
                         );
 
-                        let start_lv = meta.classic_journey_level.saturating_sub(3).max(1);
-                        let node_count = 10usize;
-                        let path_left = 86.0;
-                        let path_right = sw - 86.0;
+                        let node_count = if portrait_cs { 5usize } else { 10usize };
+                        let start_lv = meta
+                            .classic_journey_level
+                            .saturating_sub(if portrait_cs { 1 } else { 3 })
+                            .max(1);
+                        let path_left = margin_x + if portrait_cs { 32.0 } else { 38.0 };
+                        let path_right = sw - margin_x - if portrait_cs { 32.0 } else { 38.0 };
                         let path_cy = map_y + map_h * 0.56;
-                        let step_x = (path_right - path_left) / (node_count - 1) as f32;
+                        let step_x = (path_right - path_left) / (node_count - 1).max(1) as f32;
                         draw_line(path_left, path_cy, path_right, path_cy, 4.0, Color::from_rgba(88, 122, 102, 220));
 
                         for i in 0..node_count {
@@ -2467,11 +3436,19 @@ async fn main() {
                             let done = lv < meta.classic_journey_level;
                             let current = lv == meta.classic_journey_level;
                             let is_milestone = lv.is_multiple_of(5);
-                            let radius = if current { 29.0 } else if is_milestone { 26.0 } else { 22.0 };
+                            let radius = if compact_cs && !portrait_cs {
+                                if current { 20.0 } else { 16.0 }
+                            } else if current {
+                                28.0
+                            } else if is_milestone {
+                                24.0
+                            } else {
+                                21.0
+                            };
                             let (_, stones, _, lname) = classic_journey_config(lv);
                             let hov = !input_blocked
                                 && lv <= meta.classic_journey_level
-                                && Vec2::new(mx, my).distance(Vec2::new(nx, path_cy)) <= radius + 6.0;
+                                && Vec2::new(mx, my).distance(Vec2::new(nx, path_cy)) <= radius + 8.0;
 
                             let fill = if done {
                                 Color::from_rgba(44, 152, 92, 255)
@@ -2491,22 +3468,34 @@ async fn main() {
                                 if hov || current { WHITE } else { Color::from_rgba(180, 198, 184, 200) },
                             );
                             let num = format!("{lv}");
-                            let nd = measure_text(&num, None, 19, 1.0);
+                            let n_fs = if compact_cs && !portrait_cs { 16.0 } else { 21.0 };
+                            let nd = measure_text(&num, None, n_fs as u16, 1.0);
                             draw_text(
                                 &num,
                                 nx - nd.width * 0.5,
                                 path_cy + 6.0,
-                                19.0,
+                                n_fs,
                                 if current { Color::from_rgba(20, 22, 16, 255) } else { WHITE },
                             );
-                            // Label above/below alternating for crisp readability
-                            let ly = if i % 2 == 0 { path_cy - radius - 14.0 } else { path_cy + radius + 20.0 };
+                            let ly = if i % 2 == 0 {
+                                path_cy - radius - if compact_cs && !portrait_cs { 10.0 } else { 18.0 }
+                            } else {
+                                path_cy + radius + if compact_cs && !portrait_cs { 14.0 } else { 22.0 }
+                            };
                             let short_lbl = if !stones.is_empty() {
                                 format!("{lname} ({}p)", stones.len())
                             } else {
                                 lname.to_string()
                             };
-                            draw_centered_wrapped_text(&short_lbl, nx, ly, 118.0, 12.0, 14.0, if lv <= meta.classic_journey_level { WHITE } else { GRAY });
+                            draw_centered_wrapped_text(
+                                &short_lbl,
+                                nx,
+                                ly,
+                                if compact_cs { 84.0 } else { 130.0 },
+                                if compact_cs { 12.0 } else { 15.0 },
+                                if compact_cs { 14.0 } else { 18.0 },
+                                if lv <= meta.classic_journey_level { WHITE } else { GRAY },
+                            );
 
                             if hov && is_mouse_button_pressed(MouseButton::Left) {
                                 sounds.play_shuffle();
@@ -2537,52 +3526,54 @@ async fn main() {
                     ClassicSelectTab::Daily => {
                         let today = today_day_index();
                         let daily_done = meta.daily_last_day == today;
-                        let dw = (sw * 0.72).clamp(580.0, 860.0);
-                        let dh = (body_h * 0.80).clamp(260.0, 360.0);
+                        let dw = (sw - margin_x * 2.0).min(860.0);
+                        let dh = (body_h * if compact_cs { 0.94 } else { 0.80 }).clamp(176.0, 360.0);
                         let dx = (sw - dw) * 0.5;
                         let dy = body_top + (body_h - dh) * 0.5;
                         draw_rectangle(dx, dy, dw, dh, Color::from_rgba(42, 28, 54, 248));
-                        draw_rectangle(dx, dy, dw, 10.0, Color::from_rgba(218, 152, 255, 255));
+                        draw_rectangle(dx, dy, dw, 8.0, Color::from_rgba(218, 152, 255, 255));
                         draw_rectangle_lines(dx, dy, dw, dh, 2.8, Color::from_rgba(226, 188, 252, 240));
-                        draw_centered_wrapped_text("DEFI DU JOUR", dx + dw * 0.5, dy + 56.0, dw - 60.0, 34.0, 38.0, Color::from_rgba(244, 206, 255, 255));
+                        draw_centered_wrapped_text("DEFI DU JOUR", dx + dw * 0.5, dy + if compact_cs && !portrait_cs { 32.0 } else { 52.0 }, dw - 32.0, if compact_cs { 26.0 } else { 36.0 }, 38.0, Color::from_rgba(244, 206, 255, 255));
                         draw_centered_wrapped_text(
-                            "Une grille unique identique pour tous les joueurs aujourd'hui.",
+                            "Une grille unique identique pour tous aujourd'hui.",
                             dx + dw * 0.5,
-                            dy + 98.0,
-                            dw - 60.0,
-                            18.0,
-                            22.0,
-                            Color::from_rgba(232, 224, 242, 235),
+                            dy + if compact_cs && !portrait_cs { 58.0 } else { 96.0 },
+                            dw - 32.0,
+                            if compact_cs { 17.0 } else { 22.0 },
+                            24.0,
+                            Color::from_rgba(232, 224, 242, 240),
                         );
                         draw_centered_wrapped_text(
                             &format!(
-                                "Serie actuelle : {} jour(s)   |   Record Defi du Jour : {}",
+                                "Serie : {} j  |  Record : {}",
                                 meta.daily_streak,
                                 format_duration(meta.daily_best_secs)
                             ),
                             dx + dw * 0.5,
-                            dy + 144.0,
-                            dw - 60.0,
-                            21.0,
-                            24.0,
+                            dy + if compact_cs && !portrait_cs { 86.0 } else { 142.0 },
+                            dw - 32.0,
+                            if compact_cs { 19.0 } else { 24.0 },
+                            26.0,
                             Color::from_rgba(255, 224, 118, 255),
                         );
                         draw_centered_wrapped_text(
                             if daily_done {
-                                "Bravo ! Defi deja complete aujourd'hui. Vous pouvez le rejouer pour battre votre temps record !"
+                                "Defi complete ! Rejouez pour battre votre record."
                             } else {
-                                "Terminez cette grille avec au plus 2 melanges pour prolonger votre serie quotidienne."
+                                "Terminez avec 2 melanges max pour garder votre serie."
                             },
                             dx + dw * 0.5,
-                            dy + 188.0,
-                            dw - 80.0,
-                            17.0,
+                            dy + if compact_cs && !portrait_cs { 112.0 } else { 188.0 },
+                            dw - 40.0,
+                            if compact_cs { 15.0 } else { 20.0 },
                             22.0,
-                            if daily_done { Color::from_rgba(148, 242, 188, 245) } else { Color::from_rgba(236, 228, 242, 235) },
+                            if daily_done { Color::from_rgba(148, 242, 188, 245) } else { Color::from_rgba(236, 228, 242, 240) },
                         );
+                        let bdw = (dw - 40.0).min(260.0);
+                        let bdh = if compact_cs && !portrait_cs { 40.0 } else { 54.0 };
                         let mut b_daily = Button::new(
-                            Rect::new(dx + (dw - 260.0) * 0.5, dy + dh - 82.0, 260.0, 56.0),
-                            if daily_done { "Rejouer le Defi" } else { "Lancer le Defi du Jour" },
+                            Rect::new(dx + (dw - bdw) * 0.5, dy + dh - bdh - 16.0, bdw, bdh),
+                            if daily_done { "Rejouer le Defi" } else { "Lancer le Defi" },
                             Color::from_rgba(128, 66, 168, 255),
                         );
                         b_daily.enabled = !input_blocked;
@@ -2615,12 +3606,13 @@ async fn main() {
                         let page = classic_presets_page.min(1);
                         let start_idx = page * 6;
                         let slice = &ordered[start_idx..start_idx + 6];
-                        let gap = 16.0;
-                        let cols = 3usize;
-                        let rows = 2usize;
-                        let card_w = (sw - 96.0 - gap * (cols - 1) as f32) / cols as f32;
-                        let card_h = ((body_h - 56.0 - gap) / rows as f32).clamp(130.0, 180.0);
-                        let start_x = 48.0;
+                        let gap = if compact_cs { 8.0 } else { 16.0 };
+                        let cols = if portrait_cs { 2usize } else { 3usize };
+                        let rows = 6 / cols;
+                        let card_w = (sw - margin_x * 2.0 - gap * (cols - 1) as f32) / cols as f32;
+                        let pager_h = if compact_cs { 38.0 } else { 48.0 };
+                        let card_h = ((body_h - pager_h - gap * (rows - 1) as f32) / rows as f32).clamp(78.0, 180.0);
+                        let start_x = margin_x;
 
                         for (i, &preset) in slice.iter().enumerate() {
                             let r = i / cols;
@@ -2665,13 +3657,13 @@ async fn main() {
                                     ClassicBoardPreset::EtoileImperiale => Color::from_rgba(255, 206, 78, 255),
                                 }
                             };
-                            draw_rectangle(rect.x, rect.y, 9.0, rect.h, accent);
+                            draw_rectangle(rect.x, rect.y, 7.0, rect.h, accent);
                             draw_rectangle_lines(
                                 rect.x,
                                 rect.y,
                                 rect.w,
                                 rect.h,
-                                if hov { 3.2 } else { 1.6 },
+                                if hov { 3.0 } else { 1.6 },
                                 if hov {
                                     Color::from_rgba(255, 218, 92, 255)
                                 } else if unlocked {
@@ -2681,38 +3673,42 @@ async fn main() {
                                 },
                             );
 
+                            let tight_card = card_h < 115.0;
                             if unlocked {
                                 let wins = meta.classic_preset_wins[preset.index()];
                                 let best_s = meta.classic_preset_best_secs[preset.index()];
                                 draw_text(
                                     &format!("{} ({})", preset.title(), preset.tile_count()),
-                                    rect.x + 20.0,
-                                    rect.y + 34.0,
-                                    21.0,
+                                    rect.x + 13.0,
+                                    rect.y + if tight_card { 22.0 } else { 32.0 },
+                                    if tight_card { 15.0 } else if portrait_cs { 17.0 } else { 22.0 },
                                     Color::from_rgba(255, 244, 214, 255),
                                 );
                                 draw_text(
                                     preset.size_tag(),
-                                    rect.x + 20.0,
-                                    rect.y + 58.0,
-                                    15.0,
+                                    rect.x + 13.0,
+                                    rect.y + if tight_card { 40.0 } else { 56.0 },
+                                    if tight_card { 13.0 } else { 17.0 },
                                     accent,
                                 );
-                                draw_wrapped_text(
-                                    preset.description(),
-                                    rect.x + 20.0,
-                                    rect.y + 84.0,
-                                    rect.w - 36.0,
-                                    15.0,
-                                    19.0,
-                                    Color::from_rgba(218, 232, 222, 230),
-                                );
-                                draw_rectangle(rect.x + 18.0, rect.y + rect.h - 38.0, rect.w - 34.0, 26.0, Color::from_rgba(12, 28, 22, 200));
+                                if !tight_card {
+                                    draw_wrapped_text(
+                                        preset.description(),
+                                        rect.x + 13.0,
+                                        rect.y + 80.0,
+                                        rect.w - 22.0,
+                                        if portrait_cs { 14.0 } else { 18.0 },
+                                        if portrait_cs { 17.0 } else { 21.0 },
+                                        Color::from_rgba(218, 232, 222, 238),
+                                    );
+                                }
+                                let f_h = if tight_card { 22.0 } else { 28.0 };
+                                draw_rectangle(rect.x + 10.0, rect.y + rect.h - f_h - 6.0, rect.w - 18.0, f_h, Color::from_rgba(12, 28, 22, 210));
                                 draw_text(
-                                    &format!("Vict.: {wins}   |   Record : {}", format_duration(best_s)),
-                                    rect.x + 26.0,
-                                    rect.y + rect.h - 20.0,
-                                    14.0,
+                                    &format!("V:{wins} | {}", format_duration(best_s)),
+                                    rect.x + 16.0,
+                                    rect.y + rect.h - 12.0,
+                                    if tight_card { 13.0 } else { 16.0 },
                                     Color::from_rgba(255, 224, 118, 245),
                                 );
                                 if hov && is_mouse_button_pressed(MouseButton::Left) {
@@ -2741,38 +3737,32 @@ async fn main() {
                                 }
                             } else {
                                 draw_text(
-                                    &format!("???  ({} tuiles)", preset.tile_count()),
-                                    rect.x + 20.0,
-                                    rect.y + 42.0,
-                                    21.0,
+                                    &format!("??? ({} t.)", preset.tile_count()),
+                                    rect.x + 13.0,
+                                    rect.y + if tight_card { 28.0 } else { 40.0 },
+                                    if tight_card { 16.0 } else { 21.0 },
                                     Color::from_rgba(136, 144, 140, 225),
                                 );
                                 draw_text(
-                                    preset.size_tag(),
-                                    rect.x + 20.0,
-                                    rect.y + 68.0,
-                                    15.0,
-                                    Color::from_rgba(154, 162, 158, 210),
-                                );
-                                draw_text(
-                                    &format!("Requis : {} victoire(s) Classique", preset.required_wins()),
-                                    rect.x + 20.0,
-                                    rect.y + 104.0,
-                                    16.0,
-                                    Color::from_rgba(232, 168, 114, 240),
+                                    &format!("{} vict. req.", preset.required_wins()),
+                                    rect.x + 13.0,
+                                    rect.y + if tight_card { 52.0 } else { 78.0 },
+                                    if tight_card { 14.0 } else { 18.0 },
+                                    Color::from_rgba(232, 168, 114, 245),
                                 );
                             }
                         }
 
                         // Page switcher
-                        let py_ctl = body_top + rows as f32 * (card_h + gap) + 4.0;
+                        let py_ctl = body_top + rows as f32 * (card_h + gap) + 2.0;
+                        let pbtn_w = if compact_cs { 104.0 } else { 130.0 };
                         let mut b_prev = Button::new(
-                            Rect::new(sw * 0.5 - 190.0, py_ctl, 130.0, 38.0),
+                            Rect::new(sw * 0.5 - pbtn_w - 42.0, py_ctl, pbtn_w, 34.0),
                             "< Page 1",
                             Color::from_rgba(44, 82, 98, 255),
                         );
                         let mut b_next = Button::new(
-                            Rect::new(sw * 0.5 + 60.0, py_ctl, 130.0, 38.0),
+                            Rect::new(sw * 0.5 + 42.0, py_ctl, pbtn_w, 34.0),
                             "Page 2 >",
                             Color::from_rgba(44, 82, 98, 255),
                         );
@@ -2787,13 +3777,15 @@ async fn main() {
                             classic_presets_page = 1;
                         }
                         let pg_lbl = format!("{} / 2", page + 1);
-                        let pd = measure_text(&pg_lbl, None, 19, 1.0);
-                        draw_text(&pg_lbl, sw * 0.5 - pd.width * 0.5, py_ctl + 25.0, 19.0, Color::from_rgba(255, 224, 128, 245));
+                        let pd = measure_text(&pg_lbl, None, 20, 1.0);
+                        draw_text(&pg_lbl, sw * 0.5 - pd.width * 0.5, py_ctl + 24.0, 20.0, Color::from_rgba(255, 224, 128, 245));
                     }
                 }
 
+                let bh = if compact_cs { 38.0 } else { 46.0 };
+                let bw = if compact_cs { 200.0 } else { 280.0 };
                 let back_btn = Button::new(
-                    Rect::new(sw * 0.5 - 140.0, sh - 62.0, 280.0, 46.0),
+                    Rect::new(sw * 0.5 - bw * 0.5, sh - bh - 8.0, bw, bh),
                     "Retour au Menu",
                     Color::from_rgba(104, 52, 52, 255),
                 );
@@ -2804,28 +3796,40 @@ async fn main() {
             }
 
             GameState::AscensionSelect => {
-                let top_h = 84.0;
+                let compact_as = layout.phone_mode || sw < 920.0 || sh < 500.0;
+                let portrait_as = layout.portrait || sw < 700.0;
+                let top_h = if portrait_as { 66.0 } else if compact_as { 54.0 } else { 84.0 };
                 draw_top_bar_bg(sw, top_h);
                 draw_text(
-                    "Mode Ascension - 5 Sets de depart",
-                    24.0,
-                    42.0,
-                    29.0,
+                    if compact_as {
+                        "Ascension - 6 Sets"
+                    } else {
+                        "Mode Ascension - 6 Sets de depart"
+                    },
+                    if compact_as { 14.0 } else { 24.0 },
+                    if compact_as && !portrait_as { 24.0 } else { 32.0 },
+                    if compact_as { 21.0 } else { 29.0 },
                     Color::from_rgba(255, 220, 108, 255),
                 );
-                let prog_txt = format!(
-                    "Objectif: Vaincre le Boss Final (Acte 4) puis Mode Infini  |  Meilleur Acte: {}  |  Victoires: {}",
-                    meta.best_act, meta.ascension_wins
-                );
+                let prog_txt = if compact_as {
+                    format!("Acte max: {} | Vict: {}", meta.best_act, meta.ascension_wins)
+                } else {
+                    format!(
+                        "Objectif: Vaincre le Boss Final (Acte 4) puis Mode Infini  |  Meilleur Acte: {}  |  Victoires: {}",
+                        meta.best_act, meta.ascension_wins
+                    )
+                };
                 draw_text(
                     &prog_txt,
-                    24.0,
-                    69.0,
-                    18.0,
-                    Color::from_rgba(214, 236, 220, 240),
+                    if compact_as { 14.0 } else { 24.0 },
+                    if compact_as && !portrait_as { 44.0 } else { 56.0 },
+                    if compact_as { 15.0 } else { 20.0 },
+                    Color::from_rgba(214, 236, 220, 245),
                 );
+                let cw = if compact_as { 142.0 } else { 192.0 };
+                let ch = if compact_as { 34.0 } else { 44.0 };
                 let b_asc_coll = Button::new(
-                    Rect::new(sw - 216.0, 20.0, 192.0, 44.0),
+                    Rect::new(sw - cw - if compact_as { 12.0 } else { 24.0 }, (top_h - ch) * 0.5, cw, ch),
                     format!("Codex ({}/{})", meta.total_codex_seen(), MetaProgress::total_codex_count()),
                     Color::from_rgba(112, 62, 134, 255),
                 );
@@ -2836,31 +3840,37 @@ async fn main() {
                 }
 
                 let starters = AscensionStarter::all();
-                let gap = 16.0;
-                let card_w = ((sw - 64.0 - gap * 4.0) / 5.0).clamp(180.0, 240.0);
-                let card_h = (sh * 0.48).clamp(260.0, 340.0);
-                let total_w = card_w * 5.0 + gap * 4.0;
+                let cols = if portrait_as { 2usize } else { 3usize };
+                let rows = 6 / cols;
+                let margin_x = if compact_as { 14.0 } else { 48.0 };
+                let gap_x = if compact_as { 10.0 } else { 18.0 };
+                let gap_y = if compact_as { 10.0 } else { 16.0 };
+                let card_w = ((sw - margin_x * 2.0 - gap_x * (cols - 1) as f32) / cols as f32).clamp(150.0, 380.0);
+                let footer_h = if compact_as { 64.0 } else { 98.0 };
+                let card_h = ((sh - top_h - footer_h - gap_y * (rows - 1) as f32) / rows as f32).clamp(100.0, 232.0);
+                let total_w = card_w * cols as f32 + gap_x * (cols - 1) as f32;
                 let start_x = (sw - total_w) * 0.5;
-                let card_y = top_h + 74.0;
+                let start_y = top_h + if compact_as { 8.0 } else { 22.0 };
                 let (mx, my) = mouse_position();
+                let tight_s = card_h < 155.0;
 
                 for (i, &starter) in starters.iter().enumerate() {
-                    let unlocked = starter.is_unlocked(meta.best_act, meta.ascension_wins);
+                    let c = i % cols;
+                    let r = i / cols;
+                    let unlocked = starter.is_unlocked(
+                        meta.best_act,
+                        meta.ascension_wins,
+                        meta.total_spells_cast,
+                    );
                     let rect = Rect::new(
-                        start_x + i as f32 * (card_w + gap),
-                        card_y,
+                        start_x + c as f32 * (card_w + gap_x),
+                        start_y + r as f32 * (card_h + gap_y),
                         card_w,
                         card_h,
                     );
                     let hov = !input_blocked && unlocked && rect.contains(Vec2::new(mx, my));
 
-                    draw_rectangle(
-                        rect.x + 5.0,
-                        rect.y + 6.0,
-                        rect.w,
-                        rect.h,
-                        Color::from_rgba(4, 10, 8, 150),
-                    );
+                    draw_rectangle(rect.x + 4.0, rect.y + 5.0, rect.w, rect.h, Color::from_rgba(4, 10, 8, 150));
                     draw_rectangle(
                         rect.x,
                         rect.y,
@@ -2883,15 +3893,16 @@ async fn main() {
                             AscensionStarter::ForetJade => Color::from_rgba(38, 174, 96, 255),
                             AscensionStarter::SablierVent => Color::from_rgba(48, 186, 206, 255),
                             AscensionStarter::TrioOr => Color::from_rgba(218, 72, 92, 255),
+                            AscensionStarter::Arcaniste => Color::from_rgba(128, 136, 252, 255),
                         }
                     };
-                    draw_rectangle(rect.x, rect.y, rect.w, 12.0, accent);
+                    draw_rectangle(rect.x, rect.y, rect.w, if tight_s { 6.0 } else { 10.0 }, accent);
                     draw_rectangle_lines(
                         rect.x,
                         rect.y,
                         rect.w,
                         rect.h,
-                        if hov { 3.5 } else { 2.0 },
+                        if hov { 3.0 } else { 2.0 },
                         if hov {
                             Color::from_rgba(255, 218, 92, 255)
                         } else if unlocked {
@@ -2902,47 +3913,51 @@ async fn main() {
                     );
 
                     if unlocked {
-                        draw_centered_wrapped_text(
-                            starter.subtitle(),
-                            rect.x + rect.w * 0.5,
-                            rect.y + 40.0,
-                            rect.w - 18.0,
-                            15.0,
-                            18.0,
-                            Color::from_rgba(196, 224, 210, 230),
-                        );
+                        if !tight_s {
+                            draw_centered_wrapped_text(
+                                starter.subtitle(),
+                                rect.x + rect.w * 0.5,
+                                rect.y + 30.0,
+                                rect.w - 16.0,
+                                if compact_as { 14.0 } else { 17.0 },
+                                18.0,
+                                Color::from_rgba(196, 224, 210, 235),
+                            );
+                        }
                         draw_centered_wrapped_text(
                             starter.title(),
                             rect.x + rect.w * 0.5,
-                            rect.y + 74.0,
-                            rect.w - 18.0,
-                            21.0,
-                            24.0,
+                            rect.y + if tight_s { 26.0 } else { 58.0 },
+                            rect.w - 14.0,
+                            if tight_s { 17.0 } else if compact_as { 20.0 } else { 24.0 },
+                            23.0,
                             Color::from_rgba(255, 246, 220, 255),
                         );
+                        let box_top = if tight_s { 38.0 } else { 74.0 };
+                        let box_bot = if tight_s { 22.0 } else { 36.0 };
                         draw_rectangle(
-                            rect.x + 12.0,
-                            rect.y + 112.0,
-                            rect.w - 24.0,
-                            rect.h - 172.0,
+                            rect.x + 8.0,
+                            rect.y + box_top,
+                            rect.w - 16.0,
+                            (rect.h - box_top - box_bot).max(38.0),
                             Color::from_rgba(14, 26, 20, 205),
                         );
                         draw_centered_wrapped_text(
                             starter.description(),
                             rect.x + rect.w * 0.5,
-                            rect.y + 142.0,
-                            rect.w - 34.0,
-                            15.0,
-                            20.0,
-                            Color::from_rgba(242, 232, 198, 245),
+                            rect.y + box_top + if tight_s { 15.0 } else { 24.0 },
+                            rect.w - 24.0,
+                            if tight_s { 13.0 } else if compact_as { 14.0 } else { 17.0 },
+                            if tight_s { 15.0 } else { 20.0 },
+                            Color::from_rgba(242, 232, 198, 248),
                         );
                         draw_centered_wrapped_text(
                             if hov { "Lancer !" } else { "Disponible" },
                             rect.x + rect.w * 0.5,
-                            rect.y + rect.h - 22.0,
-                            rect.w - 18.0,
+                            rect.y + rect.h - if tight_s { 7.0 } else { 13.0 },
+                            rect.w - 16.0,
+                            if tight_s { 13.0 } else { 18.0 },
                             18.0,
-                            20.0,
                             Color::from_rgba(148, 238, 188, 245),
                         );
 
@@ -2973,26 +3988,28 @@ async fn main() {
                         draw_centered_wrapped_text(
                             "???",
                             rect.x + rect.w * 0.5,
-                            rect.y + 106.0,
-                            rect.w - 18.0,
-                            44.0,
-                            46.0,
+                            rect.y + if tight_s { 42.0 } else { 78.0 },
+                            rect.w - 16.0,
+                            if tight_s { 28.0 } else { 42.0 },
+                            32.0,
                             Color::from_rgba(130, 138, 134, 220),
                         );
                         draw_centered_wrapped_text(
                             starter.unlock_hint(),
                             rect.x + rect.w * 0.5,
-                            rect.y + 174.0,
-                            rect.w - 24.0,
-                            16.0,
-                            20.0,
-                            Color::from_rgba(232, 168, 112, 235),
+                            rect.y + if tight_s { 72.0 } else { 126.0 },
+                            rect.w - 18.0,
+                            if tight_s { 13.0 } else { 18.0 },
+                            if tight_s { 15.0 } else { 22.0 },
+                            Color::from_rgba(232, 168, 112, 240),
                         );
                     }
                 }
 
+                let bh = if compact_as { 36.0 } else { 50.0 };
+                let bw = if compact_as { 200.0 } else { 280.0 };
                 let back_btn = Button::new(
-                    Rect::new(sw * 0.5 - 140.0, sh - 80.0, 280.0, 50.0),
+                    Rect::new(sw * 0.5 - bw * 0.5, sh - bh - 8.0, bw, bh),
                     "Retour au Menu",
                     Color::from_rgba(104, 52, 52, 255),
                 );
@@ -3003,17 +4020,11 @@ async fn main() {
             }
 
             GameState::Classic => {
-                let top_h = 62.0;
-                let bottom_h = 78.0;
+                let compact_cl = layout.phone_mode || sw < 980.0 || sh < 480.0;
+                let portrait_cl = layout.portrait || sw < 680.0;
+                let top_h = if portrait_cl { 94.0 } else if compact_cl { 48.0 } else { 62.0 };
+                let bottom_h = if portrait_cl { 102.0 } else if compact_cl { 48.0 } else { 78.0 };
                 draw_top_bar_bg(sw, top_h);
-
-                draw_text(
-                    &classic_title,
-                    18.0,
-                    40.0,
-                    22.0,
-                    Color::from_rgba(255, 218, 104, 255),
-                );
 
                 let rem = board.remaining_count();
                 let avail = board.available_pairs().len();
@@ -3023,53 +4034,133 @@ async fn main() {
                 {
                     classic_elapsed_secs += dt;
                 }
-                let info = format!(
-                    "Tuiles: {rem} | Paires: {avail} | Mel: {classic_shuffles_left}/2 | Temps: {}",
-                    format_duration(classic_elapsed_secs.floor() as u32)
-                );
-                let info_dims = measure_text(&info, None, 17, 1.0);
-                draw_text(
-                    &info,
-                    (sw - info_dims.width) * 0.5 - 108.0,
-                    39.0,
-                    17.0,
-                    Color::from_rgba(232, 240, 232, 245),
-                );
 
-                draw_zoom_controls(sw - 568.0, 14.0, &mut view_zoom, &mut view_pan, !input_blocked);
-
-                let b_coll = Button::new(
-                    Rect::new(sw - 418.0, 11.0, 124.0, 40.0),
-                    "Collection",
-                    Color::from_rgba(108, 62, 128, 255),
-                );
-                let b_info = Button::new(
-                    Rect::new(sw - 284.0, 11.0, 128.0, 40.0),
-                    "Familles",
-                    Color::from_rgba(42, 86, 108, 255),
-                );
-                let b_set = Button::new(
-                    Rect::new(sw - 146.0, 11.0, 132.0, 40.0),
-                    "Parametres",
-                    Color::from_rgba(88, 78, 54, 255),
-                );
-                if b_coll.draw_and_check() && !input_blocked {
-                    sounds.play_ui_click();
-                    selected_collection_item = None;
-                    modal = ActiveModal::Collection;
-                }
-                if b_info.draw_and_check() && !input_blocked {
-                    sounds.play_ui_click();
-                    selected_info_suit = None;
-                    modal = ActiveModal::Info;
-                }
-                if b_set.draw_and_check() && !input_blocked {
-                    sounds.play_ui_click();
-                    modal = ActiveModal::Settings;
+                if portrait_cl {
+                    let short_title = classic_title.replace("Parcours ", "");
+                    let disp_title = if short_title.chars().count() > 20 {
+                        let mut s: String = short_title.chars().take(19).collect();
+                        s.push('.');
+                        s
+                    } else {
+                        short_title
+                    };
+                    draw_text(
+                        &disp_title,
+                        12.0,
+                        28.0,
+                        18.0,
+                        Color::from_rgba(255, 218, 104, 255),
+                    );
+                    let b_coll = Button::new(Rect::new(sw - 178.0, 8.0, 52.0, 32.0), "Cod.", Color::from_rgba(108, 62, 128, 255));
+                    let b_info = Button::new(Rect::new(sw - 122.0, 8.0, 52.0, 32.0), "Fam.", Color::from_rgba(42, 86, 108, 255));
+                    let b_set = Button::new(Rect::new(sw - 66.0, 8.0, 56.0, 32.0), "Param.", Color::from_rgba(88, 78, 54, 255));
+                    if b_coll.draw_and_check() && !input_blocked {
+                        sounds.play_ui_click();
+                        selected_collection_item = None;
+                        modal = ActiveModal::Collection;
+                    }
+                    if b_info.draw_and_check() && !input_blocked {
+                        sounds.play_ui_click();
+                        selected_info_suit = None;
+                        modal = ActiveModal::Info;
+                    }
+                    if b_set.draw_and_check() && !input_blocked {
+                        sounds.play_ui_click();
+                        modal = ActiveModal::Settings;
+                    }
+                    let info = format!(
+                        "T:{rem} P:{avail} M:{classic_shuffles_left}/2 {}",
+                        format_duration(classic_elapsed_secs.floor() as u32)
+                    );
+                    draw_text(&info, 12.0, 74.0, 16.0, Color::from_rgba(232, 240, 232, 248));
+                    draw_zoom_controls(sw - 150.0, 50.0, &mut view_zoom, &mut view_pan, !input_blocked);
+                } else if compact_cl {
+                    let short_title = classic_title.replace("Parcours ", "");
+                    draw_text(&short_title, 12.0, 30.0, 17.0, Color::from_rgba(255, 218, 104, 255));
+                    let tw = measure_text(&short_title, None, 17, 1.0).width;
+                    let info = format!(
+                        "T:{rem} P:{avail} M:{classic_shuffles_left}/2 {}",
+                        format_duration(classic_elapsed_secs.floor() as u32)
+                    );
+                    let info_x = (12.0 + tw + 16.0).min(sw - 535.0);
+                    draw_text(&info, info_x, 30.0, 15.0, Color::from_rgba(232, 240, 232, 248));
+                    draw_zoom_controls(sw - 348.0, 7.0, &mut view_zoom, &mut view_pan, !input_blocked);
+                    let b_coll = Button::new(Rect::new(sw - 200.0, 7.0, 58.0, 34.0), "Cod.", Color::from_rgba(108, 62, 128, 255));
+                    let b_info = Button::new(Rect::new(sw - 138.0, 7.0, 58.0, 34.0), "Fam.", Color::from_rgba(42, 86, 108, 255));
+                    let b_set = Button::new(Rect::new(sw - 76.0, 7.0, 66.0, 34.0), "Param.", Color::from_rgba(88, 78, 54, 255));
+                    if b_coll.draw_and_check() && !input_blocked {
+                        sounds.play_ui_click();
+                        selected_collection_item = None;
+                        modal = ActiveModal::Collection;
+                    }
+                    if b_info.draw_and_check() && !input_blocked {
+                        sounds.play_ui_click();
+                        selected_info_suit = None;
+                        modal = ActiveModal::Info;
+                    }
+                    if b_set.draw_and_check() && !input_blocked {
+                        sounds.play_ui_click();
+                        modal = ActiveModal::Settings;
+                    }
+                } else {
+                    draw_text(
+                        &classic_title,
+                        18.0,
+                        41.0,
+                        25.0,
+                        Color::from_rgba(255, 218, 104, 255),
+                    );
+                    let info = format!(
+                        "Tuiles: {rem} | Paires: {avail} | Mel: {classic_shuffles_left}/2 | {}",
+                        format_duration(classic_elapsed_secs.floor() as u32)
+                    );
+                    let title_w = measure_text(&classic_title, None, 25, 1.0).width;
+                    let info_dims = measure_text(&info, None, 21, 1.0);
+                    let mid_l = 28.0 + title_w;
+                    let mid_r = sw - 578.0;
+                    let info_x = (mid_l + (mid_r - mid_l - info_dims.width) * 0.5).max(mid_l);
+                    draw_text(
+                        &info,
+                        info_x,
+                        40.0,
+                        21.0,
+                        Color::from_rgba(232, 240, 232, 248),
+                    );
+                    draw_zoom_controls(sw - 568.0, 14.0, &mut view_zoom, &mut view_pan, !input_blocked);
+                    let b_coll = Button::new(
+                        Rect::new(sw - 418.0, 11.0, 124.0, 40.0),
+                        "Collection",
+                        Color::from_rgba(108, 62, 128, 255),
+                    );
+                    let b_info = Button::new(
+                        Rect::new(sw - 284.0, 11.0, 128.0, 40.0),
+                        "Familles",
+                        Color::from_rgba(42, 86, 108, 255),
+                    );
+                    let b_set = Button::new(
+                        Rect::new(sw - 146.0, 11.0, 132.0, 40.0),
+                        "Parametres",
+                        Color::from_rgba(88, 78, 54, 255),
+                    );
+                    if b_coll.draw_and_check() && !input_blocked {
+                        sounds.play_ui_click();
+                        selected_collection_item = None;
+                        modal = ActiveModal::Collection;
+                    }
+                    if b_info.draw_and_check() && !input_blocked {
+                        sounds.play_ui_click();
+                        selected_info_suit = None;
+                        modal = ActiveModal::Info;
+                    }
+                    if b_set.draw_and_check() && !input_blocked {
+                        sounds.play_ui_click();
+                        modal = ActiveModal::Settings;
+                    }
                 }
 
                 let metrics = compute_board_metrics(
                     &board,
+                    0.0,
                     0.0,
                     top_h,
                     bottom_h,
@@ -3116,6 +4207,7 @@ async fn main() {
 
                 if !input_blocked
                     && !board.is_cleared()
+                    && touch_gesture_cooldown <= 0.0
                     && is_mouse_button_pressed(MouseButton::Left)
                 {
                     if let Some(idx) = hovered_idx {
@@ -3157,7 +4249,7 @@ async fn main() {
                                         if board.is_cleared() {
                                             if !classic_win_recorded {
                                                 classic_win_recorded = true;
-                                                let before_u = snapshot_unlocks(&meta);
+                                                let before_u = UnlockSnapshot::capture(&meta);
                                                 let clear_secs = (classic_elapsed_secs.round() as u32).max(1);
                                                 classic_new_record = false;
                                                 meta.classic_wins += 1;
@@ -3202,8 +4294,15 @@ async fn main() {
                                                         }
                                                     }
                                                 }
-                                                check_and_notify_unlocks(before_u, &meta, &mut floating_texts, sw, sh);
+                                                collect_new_unlocks(&before_u, &meta, &mut pending_unlock_recap, &mut unlock_banner);
                                                 save::save_state(&settings, sounds.enabled, &meta);
+                                                if !pending_unlock_recap.is_empty() && !recap_active {
+                                                    recap_active = true;
+                                                    recap_index = 0;
+                                                    recap_anim_t = 0.0;
+                                                    recap_grace = 0.55;
+                                                    recap_after_exit = None;
+                                                }
                                             }
                                             modal_grace = 0.75;
                                             sounds.play_gong();
@@ -3257,18 +4356,39 @@ async fn main() {
                     Color::from_rgba(190, 158, 70, 170),
                 );
 
-                let gap = 12.0;
-                let btn_w = ((sw - 60.0 - gap * 5.0) / 6.0).clamp(104.0, 185.0);
-                let total_bw = btn_w * 6.0 + gap * 5.0;
-                let start_x = (sw - total_bw) * 0.5;
-                let by = sh - bottom_h + 13.0;
-                let bh = 52.0;
+                let cl_rects = if portrait_cl {
+                    let g = 8.0;
+                    let w = (sw - 24.0 - g * 2.0) / 3.0;
+                    let h = 40.0;
+                    let x0 = 12.0;
+                    let y0 = sh - bottom_h + 10.0;
+                    [
+                        Rect::new(x0, y0, w, h),
+                        Rect::new(x0 + w + g, y0, w, h),
+                        Rect::new(x0 + (w + g) * 2.0, y0, w, h),
+                        Rect::new(x0, y0 + h + 8.0, w, h),
+                        Rect::new(x0 + w + g, y0 + h + 8.0, w, h),
+                        Rect::new(x0 + (w + g) * 2.0, y0 + h + 8.0, w, h),
+                    ]
+                } else {
+                    let gap = if compact_cl { 8.0 } else { 12.0 };
+                    let btn_w = ((sw - if compact_cl { 24.0 } else { 60.0 } - gap * 5.0) / 6.0)
+                        .clamp(82.0, 185.0);
+                    let total_bw = btn_w * 6.0 + gap * 5.0;
+                    let start_x = (sw - total_bw) * 0.5;
+                    let bh = if compact_cl { 34.0 } else { 52.0 };
+                    let by = sh - bottom_h + (bottom_h - bh) * 0.5;
+                    [
+                        Rect::new(start_x, by, btn_w, bh),
+                        Rect::new(start_x + (btn_w + gap), by, btn_w, bh),
+                        Rect::new(start_x + (btn_w + gap) * 2.0, by, btn_w, bh),
+                        Rect::new(start_x + (btn_w + gap) * 3.0, by, btn_w, bh),
+                        Rect::new(start_x + (btn_w + gap) * 4.0, by, btn_w, bh),
+                        Rect::new(start_x + (btn_w + gap) * 5.0, by, btn_w, bh),
+                    ]
+                };
 
-                let mut b_hint = Button::new(
-                    Rect::new(start_x, by, btn_w, bh),
-                    "Indice",
-                    Color::from_rgba(38, 108, 118, 255),
-                );
+                let mut b_hint = Button::new(cl_rects[0], "Indice", Color::from_rgba(38, 108, 118, 255));
                 b_hint.enabled = avail > 0 && !input_blocked && !board.is_cleared();
                 if b_hint.draw_and_check() {
                     classic_used_shuffle_or_hint = true;
@@ -3276,11 +4396,7 @@ async fn main() {
                     hint_pair = board.find_hint();
                 }
 
-                let mut b_undo = Button::new(
-                    Rect::new(start_x + (btn_w + gap), by, btn_w, bh),
-                    "Annuler",
-                    Color::from_rgba(74, 92, 118, 255),
-                );
+                let mut b_undo = Button::new(cl_rects[1], "Annuler", Color::from_rgba(74, 92, 118, 255));
                 b_undo.enabled = board.can_undo() && !input_blocked && !board.is_cleared();
                 if b_undo.draw_and_check() {
                     sounds.play_ui_click();
@@ -3290,8 +4406,8 @@ async fn main() {
                 }
 
                 let mut b_shuffle = Button::new(
-                    Rect::new(start_x + (btn_w + gap) * 2.0, by, btn_w, bh),
-                    format!("Melanger ({classic_shuffles_left})"),
+                    cl_rects[2],
+                    format!("Mel. ({classic_shuffles_left})"),
                     Color::from_rgba(126, 92, 36, 255),
                 );
                 b_shuffle.enabled = rem >= 2
@@ -3307,60 +4423,45 @@ async fn main() {
                     hint_pair = None;
                 }
 
-                let mut b_boards = Button::new(
-                    Rect::new(start_x + (btn_w + gap) * 3.0, by, btn_w, bh),
-                    "Plateaux",
-                    Color::from_rgba(36, 112, 72, 255),
-                );
+                let mut b_boards = Button::new(cl_rects[3], "Plateaux", Color::from_rgba(36, 112, 72, 255));
                 b_boards.enabled = !input_blocked;
                 if b_boards.draw_and_check() {
                     sounds.play_ui_click();
                     state = GameState::ClassicSelect;
                 }
 
-                draw_radio_button(
-                    Rect::new(start_x + (btn_w + gap) * 4.0, by, btn_w, bh),
-                    &mut sounds,
-                    !input_blocked,
-                );
+                draw_radio_button(cl_rects[4], &mut sounds, !input_blocked);
 
-                let mut b_menu = Button::new(
-                    Rect::new(start_x + (btn_w + gap) * 5.0, by, btn_w, bh),
-                    "Menu",
-                    Color::from_rgba(104, 52, 52, 255),
-                );
+                let mut b_menu = Button::new(cl_rects[5], "Menu", Color::from_rgba(104, 52, 52, 255));
                 b_menu.enabled = !input_blocked;
                 if b_menu.draw_and_check() {
                     sounds.play_ui_click();
-                    state = GameState::Menu;
+                    if !pending_unlock_recap.is_empty() {
+                        recap_active = true;
+                        recap_index = 0;
+                        recap_anim_t = 0.0;
+                        recap_grace = 0.35;
+                        recap_after_exit = Some(GameState::Menu);
+                    } else {
+                        state = GameState::Menu;
+                    }
                 }
 
                 if board.is_cleared() && !input_blocked {
-                    let mw = (sw * 0.56).clamp(480.0, 680.0);
+                    let mw = (sw - 28.0).min(680.0);
+                    let mh = if sh < 440.0 { 264.0 } else { 312.0 };
+                    let my_box = (sh - mh) * 0.5;
                     let mx_box = (sw - mw) * 0.5;
                     let ready = modal_grace <= 0.0;
-                    draw_rectangle(
-                        mx_box,
-                        sh * 0.25,
-                        mw,
-                        286.0,
-                        Color::from_rgba(16, 36, 26, 248),
-                    );
-                    draw_rectangle_lines(
-                        mx_box,
-                        sh * 0.25,
-                        mw,
-                        286.0,
-                        3.5,
-                        Color::from_rgba(255, 214, 92, 255),
-                    );
+                    draw_rectangle(mx_box, my_box, mw, mh, Color::from_rgba(16, 36, 26, 248));
+                    draw_rectangle_lines(mx_box, my_box, mw, mh, 3.5, Color::from_rgba(255, 214, 92, 255));
                     draw_centered_wrapped_text(
                         "Bravo ! Plateau termine !",
                         sw * 0.5,
-                        sh * 0.25 + 48.0,
-                        mw - 48.0,
-                        34.0,
-                        38.0,
+                        my_box + 44.0,
+                        mw - 32.0,
+                        if mw < 420.0 { 26.0 } else { 34.0 },
+                        36.0,
                         Color::from_rgba(255, 224, 110, 255),
                     );
                     let run_secs = (classic_elapsed_secs.round() as u32).max(1);
@@ -3371,28 +4472,28 @@ async fn main() {
                     };
                     draw_centered_wrapped_text(
                         &format!(
-                            "Temps : {}   |   Record : {}{}",
+                            "Temps : {}  |  Record : {}{}",
                             format_duration(run_secs),
                             format_duration(rec_secs),
-                            if classic_new_record { "   [NOUVEAU RECORD !]" } else { "" }
+                            if classic_new_record { "  [RECORD !]" } else { "" }
                         ),
                         sw * 0.5,
-                        sh * 0.25 + 88.0,
-                        mw - 48.0,
-                        20.0,
+                        my_box + 88.0,
+                        mw - 28.0,
+                        if mw < 420.0 { 18.0 } else { 23.0 },
                         24.0,
                         if classic_new_record {
                             Color::from_rgba(255, 232, 92, 255)
                         } else {
-                            Color::from_rgba(218, 240, 228, 245)
+                            Color::from_rgba(218, 240, 228, 248)
                         },
                     );
                     if classic_got_purist_star {
                         draw_centered_wrapped_text(
-                            "ETOILE PURISTE OBTENUE ! (0 melange, 0 indice)",
+                            "ETOILE PURISTE OBTENUE !",
                             sw * 0.5,
-                            sh * 0.25 + 122.0,
-                            mw - 48.0,
+                            my_box + 124.0,
+                            mw - 28.0,
                             18.0,
                             22.0,
                             Color::from_rgba(255, 232, 92, 255),
@@ -3414,15 +4515,15 @@ async fn main() {
                     draw_centered_wrapped_text(
                         &unlock_msg,
                         sw * 0.5,
-                        sh * 0.25 + 158.0,
-                        mw - 48.0,
-                        19.0,
-                        23.0,
+                        my_box + 160.0,
+                        mw - 28.0,
+                        if mw < 420.0 { 18.0 } else { 22.0 },
+                        24.0,
                         Color::from_rgba(156, 240, 192, 255),
                     );
 
-                    let gap_b = 18.0;
-                    let bw = 220.0;
+                    let gap_b = 12.0;
+                    let bw = ((mw - 48.0 - gap_b) * 0.5).min(220.0);
                     let bx = sw * 0.5 - bw - gap_b * 0.5;
                     let next_lbl = match selected_classic_mode {
                         ClassicModeKind::Journey(_) => {
@@ -3431,13 +4532,13 @@ async fn main() {
                         _ => "Rejouer".to_string(),
                     };
                     let mut replay = Button::new(
-                        Rect::new(bx, sh * 0.25 + 206.0, bw, 50.0),
+                        Rect::new(bx, my_box + mh - 68.0, bw, 48.0),
                         next_lbl,
                         Color::from_rgba(36, 116, 74, 255),
                     );
                     let mut choose = Button::new(
-                        Rect::new(bx + bw + gap_b, sh * 0.25 + 206.0, bw, 50.0),
-                        "Choisir plateau",
+                        Rect::new(bx + bw + gap_b, my_box + mh - 68.0, bw, 48.0),
+                        "Plateaux",
                         Color::from_rgba(46, 92, 122, 255),
                     );
                     replay.enabled = ready;
@@ -3474,40 +4575,41 @@ async fn main() {
                     }
                 } else if avail == 0 && classic_shuffles_left == 0 && !board.is_cleared() && !input_blocked {
                     // Impasse modal: no shuffles left!
-                    let mw = (sw * 0.56).clamp(480.0, 680.0);
+                    let mw = (sw - 28.0).min(680.0);
+                    let my_box = (sh - 232.0) * 0.5;
                     let mx_box = (sw - mw) * 0.5;
-                    draw_rectangle(mx_box, sh * 0.30, mw, 210.0, Color::from_rgba(40, 20, 20, 246));
-                    draw_rectangle_lines(mx_box, sh * 0.30, mw, 210.0, 3.0, Color::from_rgba(228, 92, 82, 255));
+                    draw_rectangle(mx_box, my_box, mw, 232.0, Color::from_rgba(40, 20, 20, 246));
+                    draw_rectangle_lines(mx_box, my_box, mw, 232.0, 3.0, Color::from_rgba(228, 92, 82, 255));
                     draw_centered_wrapped_text(
                         "Impasse ! (0 melange restant)",
                         sw * 0.5,
-                        sh * 0.30 + 54.0,
-                        mw - 40.0,
-                        30.0,
-                        34.0,
+                        my_box + 48.0,
+                        mw - 28.0,
+                        if mw < 420.0 { 24.0 } else { 32.0 },
+                        32.0,
                         Color::from_rgba(255, 198, 186, 255),
                     );
                     draw_centered_wrapped_text(
                         "Annulez un coup ou recommencez cette meme grille (100% resolvable sans melange).",
                         sw * 0.5,
-                        sh * 0.30 + 96.0,
-                        mw - 48.0,
-                        18.0,
-                        22.0,
-                        Color::from_rgba(232, 224, 220, 240),
+                        my_box + 96.0,
+                        mw - 28.0,
+                        if mw < 420.0 { 17.0 } else { 21.0 },
+                        23.0,
+                        Color::from_rgba(232, 224, 220, 245),
                     );
-                    let gap_b = 18.0;
-                    let bw = 220.0;
+                    let gap_b = 12.0;
+                    let bw = ((mw - 44.0 - gap_b) * 0.5).min(220.0);
                     let bx = sw * 0.5 - bw - gap_b * 0.5;
                     let mut b_und = Button::new(
-                        Rect::new(bx, sh * 0.30 + 136.0, bw, 48.0),
-                        "Annuler dernier coup",
+                        Rect::new(bx, my_box + 158.0, bw, 48.0),
+                        "Annuler coup",
                         Color::from_rgba(68, 92, 128, 255),
                     );
                     b_und.enabled = board.can_undo();
                     let b_rst = Button::new(
-                        Rect::new(bx + bw + gap_b, sh * 0.30 + 136.0, bw, 48.0),
-                        "Recommencer grille",
+                        Rect::new(bx + bw + gap_b, my_box + 158.0, bw, 48.0),
+                        "Recommencer",
                         Color::from_rgba(148, 62, 46, 255),
                     );
                     if b_und.draw_and_check() {
@@ -3544,41 +4646,62 @@ async fn main() {
             }
 
             GameState::Ascension => {
-                let top_h = 114.0;
-                let show_boss_side = ascension.boss.is_some() && sw >= 1020.0;
-                let boss_strip_h = if ascension.boss.is_some() && !show_boss_side { 52.0 } else { 0.0 };
-                let boss_left_margin = if show_boss_side { 208.0 } else { 0.0 };
-                let bottom_h = 74.0;
+                let compact_asc = layout.phone_mode || sw < 1040.0 || sh < 520.0;
+                let portrait_asc = layout.portrait || sw < 680.0;
+                let top_h = if portrait_asc { 164.0 } else if compact_asc { 76.0 } else { 118.0 };
+                let show_boss_side = ascension.boss.is_some() && sw >= 1060.0 && !compact_asc;
+                let boss_strip_h = if ascension.boss.is_some() && !show_boss_side {
+                    if portrait_asc { 42.0 } else { 36.0 }
+                } else {
+                    0.0
+                };
+                let boss_left_margin = if show_boss_side { 234.0 } else { 0.0 };
+                let spell_strip_h = if portrait_asc { 68.0 } else { 0.0 };
+                let spell_dock_w = if portrait_asc {
+                    0.0
+                } else if compact_asc {
+                    88.0
+                } else {
+                    122.0
+                };
+                let spell_right_margin = if portrait_asc {
+                    0.0
+                } else if compact_asc {
+                    spell_dock_w + 10.0
+                } else {
+                    144.0
+                };
+                let bottom_h = if portrait_asc { 90.0 } else if compact_asc { 48.0 } else { 74.0 };
                 let is_architect = ascension.starter == AscensionStarter::Architecte;
                 let silenced = ascension.talismans_silenced();
-                let jokers_disabled = matches!(ascension.boss, Some(BossKind::OeilDeVerite));
-                let mirror_on = ascension.has_seal(RuleSealKind::Miroir);
+                let jokers_disabled = ascension.jokers_disabled();
+                let mirror_on = ascension.mirror_active();
+                let vortex_on = ascension.vortex_active();
                 let trio_on = ascension.has_seal(RuleSealKind::Trio);
 
                 // Per-Boss ambient VFX behind the tiles + pulsing aura frame
-                if let Some(boss) = ascension.boss {
-                    draw_boss_ambient_vfx(boss, sw, sh, top_h, bottom_h, t_now);
+                if let Some(boss) = ascension.active_boss() {
+                    draw_boss_ambient_vfx(boss, sw, sh, top_h, bottom_h + spell_strip_h, t_now);
                     let pulse = (t_now * 3.2).sin() * 0.5 + 0.5;
                     let ac = boss.aura_color();
                     let aura = Color::new(ac.r, ac.g, ac.b, 0.24 + pulse * 0.26);
-                    draw_rectangle_lines(2.0, top_h + 1.0, sw - 4.0, sh - top_h - bottom_h - 2.0, 6.0, aura);
+                    draw_rectangle_lines(2.0, top_h + 1.0, sw - 4.0, sh - top_h - bottom_h - spell_strip_h - 2.0, 5.0, aura);
                 }
 
                 draw_top_bar_bg(sw, top_h);
 
-                // Left HUD: Act / Round / Score / Coins
                 let round_lbl = if ascension.endless_mode {
                     if ascension.boss.is_some() {
-                        format!("INFINI BOSS A{}", ascension.act)
+                        format!("INF BOSS A{}", ascension.act)
                     } else {
-                        format!("INFINI A{} M{}/3", ascension.act, ascension.round_in_act)
+                        format!("INF A{} M{}/3", ascension.act, ascension.round_in_act)
                     }
                 } else if ascension.act == 4 && ascension.boss.is_some() {
                     "BOSS FINAL !".to_string()
                 } else if ascension.boss.is_some() {
-                    format!("BOSS ACTE {}", ascension.act)
+                    format!("BOSS A{}", ascension.act)
                 } else {
-                    format!("Acte {} - M{}/3", ascension.act, ascension.round_in_act)
+                    format!("Acte {} M{}/3", ascension.act, ascension.round_in_act)
                 };
                 let round_col = if ascension.boss.is_some() {
                     Color::from_rgba(255, 112, 102, 255)
@@ -3587,22 +4710,10 @@ async fn main() {
                 } else {
                     Color::from_rgba(255, 214, 92, 255)
                 };
-                draw_text(&round_lbl, 18.0, 28.0, 22.0, round_col);
 
                 let tallying = ascension.is_tallying();
                 let is_big = tallying && ascension.last_move_total >= 400;
-                let score_jitter = if is_big {
-                    (t_now * 58.0).sin() * 2.5
-                } else {
-                    0.0
-                };
-                let score_fs = if is_big {
-                    21.0 + ((t_now * 28.0).sin() * 0.5 + 0.5) * 6.5
-                } else if tallying {
-                    20.0 + ((t_now * 22.0).sin() * 0.5 + 0.5) * 3.0
-                } else {
-                    19.0
-                };
+                let score_jitter = if is_big { (t_now * 58.0).sin() * 2.5 } else { 0.0 };
                 let score_col = if ascension.level_won {
                     Color::from_rgba(122, 245, 162, 255)
                 } else if is_big {
@@ -3615,211 +4726,371 @@ async fn main() {
                 };
                 let disp_score = ascension.displayed_score.round() as i64;
                 let score_str = format!("{} / {}", disp_score, ascension.target);
-                draw_text(&score_str, 18.0 + score_jitter, 56.0, score_fs, score_col);
-
-                let coin_str = format!("Pieces : {} P", ascension.coins);
-                draw_text(
-                    &coin_str,
-                    18.0,
-                    81.0,
-                    19.0,
-                    Color::from_rgba(255, 214, 78, 255),
-                );
-
-                // Center-left: Formula, Progress Bar & Speed Bar
-                let bar_x = 236.0;
-                let bar_w = 212.0;
-                let f_fs = 18.0 + ascension.formula_pop * 6.0;
-                draw_text(
-                    &ascension.last_formula,
-                    bar_x,
-                    30.0,
-                    f_fs,
-                    if ascension.last_move_total >= 400 && ascension.formula_pop > 0.1 {
-                        Color::from_rgba(255, 168, 244, 255)
-                    } else {
-                        Color::from_rgba(255, 228, 128, 255)
-                    },
-                );
-
-                let bar_y = 44.0;
-                let bar_h = 18.0;
-                draw_rectangle(bar_x, bar_y, bar_w, bar_h, Color::from_rgba(28, 42, 36, 255));
-                let pct = (ascension.displayed_score / ascension.target.max(1) as f64)
-                    .clamp(0.0, 1.0) as f32;
-                draw_rectangle(
-                    bar_x + 2.0,
-                    bar_y + 2.0,
-                    (bar_w - 4.0) * pct,
-                    bar_h - 4.0,
-                    if ascension.level_won {
-                        Color::from_rgba(72, 220, 124, 255)
-                    } else if is_big {
-                        Color::from_rgba(255, 128, 212, 255)
-                    } else {
-                        Color::from_rgba(238, 184, 54, 255)
-                    },
-                );
-                let bar_border = if ascension.formula_pop > 0.0 || tallying {
-                    Color::from_rgba(255, 234, 126, 255)
-                } else {
-                    Color::from_rgba(180, 168, 130, 220)
-                };
-                draw_rectangle_lines(bar_x, bar_y, bar_w, bar_h, 2.0, bar_border);
-
+                let pct = (ascension.displayed_score / ascension.target.max(1) as f64).clamp(0.0, 1.0) as f32;
                 let active_jade = if is_architect {
                     architect_board.active_jade_count()
                 } else {
                     board.active_jade_count()
                 };
-                if ascension.uses_speed_timer() {
-                    let sp_pct = (ascension.speed_timer / ascension.speed_max).clamp(0.0, 1.0);
-                    draw_rectangle(bar_x, 68.0, bar_w, 10.0, Color::from_rgba(24, 38, 44, 255));
-                    draw_rectangle(
-                        bar_x + 1.0,
-                        69.0,
-                        (bar_w - 2.0) * sp_pct,
-                        8.0,
-                        if sp_pct > 0.35 {
-                            Color::from_rgba(52, 224, 218, 255)
-                        } else {
-                            Color::from_rgba(242, 88, 72, 255)
-                        },
-                    );
-                    draw_text(
-                        &format!("Chrono: {:.1}s", ascension.speed_timer),
-                        bar_x,
-                        91.0,
-                        13.0,
-                        Color::from_rgba(136, 236, 230, 240),
-                    );
-                } else {
-                    let jade_note = if active_jade > 0 {
-                        format!("Jade actif: +{active_jade} Mult")
-                    } else {
-                        format!(
-                            "Proch. Boss: {}",
-                            ascension.upcoming_boss.title().trim_start_matches("BOSS: ")
-                        )
-                    };
-                    draw_text(
-                        &jade_note,
-                        bar_x,
-                        82.0,
-                        16.0,
-                        if active_jade > 0 {
-                            Color::from_rgba(116, 238, 166, 245)
-                        } else {
-                            Color::from_rgba(218, 184, 154, 210)
-                        },
-                    );
-                }
-
-                // Center-right: Combo + Illustrated Power Tile Tray (4 Talismans + 2 Seals)
                 let combo_suit = ascension.last_suit.map(|s| s.label()).unwrap_or("Aucune");
                 let combo_col = ascension.last_suit.map(|s| s.color()).unwrap_or(LIGHTGRAY);
-                draw_text(
-                    &format!("Combo: x{} ({})", ascension.combo_mult, combo_suit),
-                    466.0,
-                    24.0,
-                    19.0,
-                    Color::new(
-                        combo_col.r.max(0.48),
-                        combo_col.g.max(0.48),
-                        combo_col.b.max(0.48),
-                        1.0,
-                    ),
-                );
-                let (mx, my) = mouse_position();
-                let (tray_tip, _) = draw_power_tray(
-                    &assets,
-                    &mut ascension,
-                    &sounds,
-                    466.0,
-                    38.0,
-                    54.0,
-                    68.0,
-                    6.0,
-                    !input_blocked,
-                    false,
-                    silenced,
-                    &mut drag_talisman,
-                    &mut drag_seal,
-                    &mut flying_tokens,
-                );
-                if tray_tip.is_some() {
-                    pending_tooltip = tray_tip;
-                }
-
-                let b_coll = Button::new(
-                    Rect::new(sw - 392.0, 10.0, 114.0, 34.0),
-                    "Collection",
-                    Color::from_rgba(108, 62, 128, 255),
-                );
-                let b_info = Button::new(
-                    Rect::new(sw - 270.0, 10.0, 118.0, 34.0),
-                    "Familles",
-                    Color::from_rgba(42, 86, 108, 255),
-                );
-                let b_set = Button::new(
-                    Rect::new(sw - 144.0, 10.0, 130.0, 34.0),
-                    "Parametres",
-                    Color::from_rgba(88, 78, 54, 255),
-                );
-                if b_coll.draw_and_check() && !input_blocked {
-                    sounds.play_ui_click();
-                    selected_collection_item = None;
-                    modal = ActiveModal::Collection;
-                }
-                if b_info.draw_and_check() && !input_blocked {
-                    sounds.play_ui_click();
-                    selected_info_suit = None;
-                    modal = ActiveModal::Info;
-                }
-                if b_set.draw_and_check() && !input_blocked {
-                    sounds.play_ui_click();
-                    modal = ActiveModal::Settings;
-                }
-
                 let rem_display = if is_architect {
-                    format!("Pioche : {}", architect_board.remaining_to_place())
+                    format!("Pioche: {}", architect_board.remaining_to_place())
                 } else {
                     let rem = board.remaining_count();
                     let avail = board
-                        .available_pairs_with_rules(mirror_on, jokers_disabled)
+                        .available_pairs_ext(mirror_on, vortex_on, jokers_disabled)
                         .len();
-                    format!("Tuiles : {rem} | Paires : {avail}")
+                    format!("T:{rem} | P:{avail}")
                 };
-                draw_text(
-                    &rem_display,
-                    sw - 266.0,
-                    72.0,
-                    18.0,
-                    Color::from_rgba(220, 234, 224, 240),
-                );
+                let (mx, my) = mouse_position();
 
-                // Personified Boss Portrait Panel on left flank (wide screens) or compact banner (narrow screens)
+                if portrait_asc {
+                    // Row 1: Round + Coins + Compact nav buttons
+                    draw_text(&round_lbl, 12.0, 24.0, 19.0, round_col);
+                    draw_text(
+                        &format!("{} P", ascension.coins),
+                        12.0,
+                        46.0,
+                        18.0,
+                        Color::from_rgba(255, 214, 78, 255),
+                    );
+                    let b_coll = Button::new(Rect::new(sw - 178.0, 8.0, 52.0, 30.0), "Cod.", Color::from_rgba(108, 62, 128, 255));
+                    let b_info = Button::new(Rect::new(sw - 122.0, 8.0, 52.0, 30.0), "Fam.", Color::from_rgba(42, 86, 108, 255));
+                    let b_set = Button::new(Rect::new(sw - 66.0, 8.0, 56.0, 30.0), "Param.", Color::from_rgba(88, 78, 54, 255));
+                    if b_coll.draw_and_check() && !input_blocked {
+                        sounds.play_ui_click();
+                        selected_collection_item = None;
+                        modal = ActiveModal::Collection;
+                    }
+                    if b_info.draw_and_check() && !input_blocked {
+                        sounds.play_ui_click();
+                        selected_info_suit = None;
+                        modal = ActiveModal::Info;
+                    }
+                    if b_set.draw_and_check() && !input_blocked {
+                        sounds.play_ui_click();
+                        modal = ActiveModal::Settings;
+                    }
+                    draw_text(&rem_display, sw - 110.0, 50.0, 15.0, Color::from_rgba(220, 234, 224, 245));
+
+                    // Row 2: Score / Bar / Formula / Combo
+                    draw_text(&score_str, 12.0 + score_jitter, 68.0, if is_big { 22.0 } else { 19.0 }, score_col);
+                    draw_text(
+                        &format!("x{} ({})", ascension.combo_mult, combo_suit),
+                        sw * 0.44,
+                        68.0,
+                        16.0,
+                        Color::new(combo_col.r.max(0.5), combo_col.g.max(0.5), combo_col.b.max(0.5), 1.0),
+                    );
+                    let bar_w = sw - 24.0;
+                    draw_rectangle(12.0, 74.0, bar_w, 12.0, Color::from_rgba(28, 42, 36, 255));
+                    draw_rectangle(
+                        14.0,
+                        76.0,
+                        (bar_w - 4.0) * pct,
+                        8.0,
+                        if ascension.level_won {
+                            Color::from_rgba(72, 220, 124, 255)
+                        } else if is_big {
+                            Color::from_rgba(255, 128, 212, 255)
+                        } else {
+                            Color::from_rgba(238, 184, 54, 255)
+                        },
+                    );
+                    draw_rectangle_lines(12.0, 74.0, bar_w, 12.0, 1.5, Color::from_rgba(180, 168, 130, 220));
+
+                    // Row 3: Centered compact Power Tray (4 Talismans + 2 Seals)
+                    let p_tw = 42.0;
+                    let p_th = 50.0;
+                    let p_gap = 5.0;
+                    let p_total = 6.0 * p_tw + 5.0 * p_gap + 14.0;
+                    let p_x = ((sw - p_total) * 0.5).max(8.0);
+                    let (tray_tip, _) = draw_power_tray(
+                        &assets,
+                        &mut ascension,
+                        &sounds,
+                        p_x,
+                        107.0,
+                        p_tw,
+                        p_th,
+                        p_gap,
+                        !input_blocked,
+                        false,
+                        silenced,
+                        &mut drag_talisman,
+                        &mut drag_seal,
+                        &mut flying_tokens,
+                    );
+                    if tray_tip.is_some() {
+                        pending_tooltip = tray_tip;
+                    }
+                } else if compact_asc {
+                    // Compact Landscape (phone ~844x390)
+                    draw_text(&round_lbl, 10.0, 21.0, 17.0, round_col);
+                    draw_text(&score_str, 10.0 + score_jitter, 42.0, if is_big { 19.0 } else { 16.0 }, score_col);
+                    draw_text(&format!("{} P", ascension.coins), 10.0, 64.0, 16.0, Color::from_rgba(255, 214, 78, 255));
+
+                    let bar_x = 148.0;
+                    let bar_w = 148.0;
+                    draw_text(&ascension.last_formula, bar_x, 20.0, 14.0 + ascension.formula_pop * 3.0, Color::from_rgba(255, 228, 128, 255));
+                    draw_rectangle(bar_x, 26.0, bar_w, 12.0, Color::from_rgba(28, 42, 36, 255));
+                    draw_rectangle(
+                        bar_x + 2.0,
+                        28.0,
+                        (bar_w - 4.0) * pct,
+                        8.0,
+                        if ascension.level_won { Color::from_rgba(72, 220, 124, 255) } else { Color::from_rgba(238, 184, 54, 255) },
+                    );
+                    draw_rectangle_lines(bar_x, 26.0, bar_w, 12.0, 1.4, Color::from_rgba(180, 168, 130, 220));
+                    draw_text(
+                        &format!("x{} ({})", ascension.combo_mult, combo_suit),
+                        bar_x,
+                        56.0,
+                        14.0,
+                        Color::new(combo_col.r.max(0.5), combo_col.g.max(0.5), combo_col.b.max(0.5), 1.0),
+                    );
+                    if ascension.uses_speed_timer() {
+                        draw_text(
+                            &format!("{:.1}s", ascension.speed_timer),
+                            bar_x + 112.0,
+                            56.0,
+                            14.0,
+                            Color::from_rgba(136, 236, 230, 245),
+                        );
+                    }
+
+                    let (tray_tip, _) = draw_power_tray(
+                        &assets,
+                        &mut ascension,
+                        &sounds,
+                        310.0,
+                        21.0,
+                        36.0,
+                        46.0,
+                        4.0,
+                        !input_blocked,
+                        false,
+                        silenced,
+                        &mut drag_talisman,
+                        &mut drag_seal,
+                        &mut flying_tokens,
+                    );
+                    if tray_tip.is_some() {
+                        pending_tooltip = tray_tip;
+                    }
+
+                    let b_coll = Button::new(Rect::new(sw - 190.0, 8.0, 56.0, 30.0), "Cod.", Color::from_rgba(108, 62, 128, 255));
+                    let b_info = Button::new(Rect::new(sw - 130.0, 8.0, 56.0, 30.0), "Fam.", Color::from_rgba(42, 86, 108, 255));
+                    let b_set = Button::new(Rect::new(sw - 70.0, 8.0, 60.0, 30.0), "Param.", Color::from_rgba(88, 78, 54, 255));
+                    if b_coll.draw_and_check() && !input_blocked {
+                        sounds.play_ui_click();
+                        selected_collection_item = None;
+                        modal = ActiveModal::Collection;
+                    }
+                    if b_info.draw_and_check() && !input_blocked {
+                        sounds.play_ui_click();
+                        selected_info_suit = None;
+                        modal = ActiveModal::Info;
+                    }
+                    if b_set.draw_and_check() && !input_blocked {
+                        sounds.play_ui_click();
+                        modal = ActiveModal::Settings;
+                    }
+                    draw_text(&rem_display, sw - 168.0, 60.0, 16.0, Color::from_rgba(220, 234, 224, 245));
+                } else {
+                    // Desktop full HUD
+                    draw_text(&round_lbl, 18.0, 29.0, 24.0, round_col);
+                    let score_fs = if is_big {
+                        24.0 + ((t_now * 28.0).sin() * 0.5 + 0.5) * 6.5
+                    } else if tallying {
+                        23.0 + ((t_now * 22.0).sin() * 0.5 + 0.5) * 3.0
+                    } else {
+                        22.0
+                    };
+                    draw_text(&score_str, 18.0 + score_jitter, 59.0, score_fs, score_col);
+                    draw_text(
+                        &format!("Pieces : {} P", ascension.coins),
+                        18.0,
+                        88.0,
+                        22.0,
+                        Color::from_rgba(255, 214, 78, 255),
+                    );
+
+                    let bar_x = 236.0;
+                    let bar_w = 212.0;
+                    let f_fs = 22.0 + ascension.formula_pop * 6.0;
+                    draw_text(
+                        &ascension.last_formula,
+                        bar_x,
+                        30.0,
+                        f_fs,
+                        if ascension.last_move_total >= 400 && ascension.formula_pop > 0.1 {
+                            Color::from_rgba(255, 168, 244, 255)
+                        } else {
+                            Color::from_rgba(255, 228, 128, 255)
+                        },
+                    );
+                    let bar_y = 44.0;
+                    let bar_h = 18.0;
+                    draw_rectangle(bar_x, bar_y, bar_w, bar_h, Color::from_rgba(28, 42, 36, 255));
+                    draw_rectangle(
+                        bar_x + 2.0,
+                        bar_y + 2.0,
+                        (bar_w - 4.0) * pct,
+                        bar_h - 4.0,
+                        if ascension.level_won {
+                            Color::from_rgba(72, 220, 124, 255)
+                        } else if is_big {
+                            Color::from_rgba(255, 128, 212, 255)
+                        } else {
+                            Color::from_rgba(238, 184, 54, 255)
+                        },
+                    );
+                    let bar_border = if ascension.formula_pop > 0.0 || tallying {
+                        Color::from_rgba(255, 234, 126, 255)
+                    } else {
+                        Color::from_rgba(180, 168, 130, 220)
+                    };
+                    draw_rectangle_lines(bar_x, bar_y, bar_w, bar_h, 2.0, bar_border);
+
+                    if ascension.uses_speed_timer() {
+                        let sp_pct = (ascension.speed_timer / ascension.speed_max).clamp(0.0, 1.0);
+                        draw_rectangle(bar_x, 68.0, bar_w, 10.0, Color::from_rgba(24, 38, 44, 255));
+                        draw_rectangle(
+                            bar_x + 1.0,
+                            69.0,
+                            (bar_w - 2.0) * sp_pct,
+                            8.0,
+                            if sp_pct > 0.35 {
+                                Color::from_rgba(52, 224, 218, 255)
+                            } else {
+                                Color::from_rgba(242, 88, 72, 255)
+                            },
+                        );
+                        draw_text(
+                            &format!("Chrono: {:.1}s", ascension.speed_timer),
+                            bar_x,
+                            96.0,
+                            17.0,
+                            Color::from_rgba(136, 236, 230, 245),
+                        );
+                    } else {
+                        let jade_note = if active_jade > 0 {
+                            format!("Jade actif: +{active_jade} Mult")
+                        } else {
+                            format!("Boss: {}", ascension.upcoming_boss.persona_name())
+                        };
+                        draw_text(
+                            &jade_note,
+                            bar_x,
+                            88.0,
+                            19.0,
+                            if active_jade > 0 {
+                                Color::from_rgba(116, 238, 166, 245)
+                            } else {
+                                Color::from_rgba(228, 194, 164, 225)
+                            },
+                        );
+                    }
+
+                    draw_text(
+                        &format!("Combo: x{} ({})", ascension.combo_mult, combo_suit),
+                        466.0,
+                        22.0,
+                        21.0,
+                        Color::new(
+                            combo_col.r.max(0.48),
+                            combo_col.g.max(0.48),
+                            combo_col.b.max(0.48),
+                            1.0,
+                        ),
+                    );
+                    let (tray_tip, _) = draw_power_tray(
+                        &assets,
+                        &mut ascension,
+                        &sounds,
+                        466.0,
+                        48.0,
+                        52.0,
+                        60.0,
+                        6.0,
+                        !input_blocked,
+                        false,
+                        silenced,
+                        &mut drag_talisman,
+                        &mut drag_seal,
+                        &mut flying_tokens,
+                    );
+                    if tray_tip.is_some() {
+                        pending_tooltip = tray_tip;
+                    }
+
+                    let b_coll = Button::new(
+                        Rect::new(sw - 392.0, 10.0, 114.0, 34.0),
+                        "Collection",
+                        Color::from_rgba(108, 62, 128, 255),
+                    );
+                    let b_info = Button::new(
+                        Rect::new(sw - 270.0, 10.0, 118.0, 34.0),
+                        "Familles",
+                        Color::from_rgba(42, 86, 108, 255),
+                    );
+                    let b_set = Button::new(
+                        Rect::new(sw - 144.0, 10.0, 130.0, 34.0),
+                        "Parametres",
+                        Color::from_rgba(88, 78, 54, 255),
+                    );
+                    if b_coll.draw_and_check() && !input_blocked {
+                        sounds.play_ui_click();
+                        selected_collection_item = None;
+                        modal = ActiveModal::Collection;
+                    }
+                    if b_info.draw_and_check() && !input_blocked {
+                        sounds.play_ui_click();
+                        selected_info_suit = None;
+                        modal = ActiveModal::Info;
+                    }
+                    if b_set.draw_and_check() && !input_blocked {
+                        sounds.play_ui_click();
+                        modal = ActiveModal::Settings;
+                    }
+
+                    draw_text(
+                        &rem_display,
+                        sw - 294.0,
+                        78.0,
+                        21.0,
+                        Color::from_rgba(220, 234, 224, 245),
+                    );
+                }
+
+                // Personified Boss Portrait Panel on left flank (wide desktop) or compact banner (mobile/narrow)
                 if let Some(boss) = ascension.boss {
                     if show_boss_side {
                         draw_boss_side_panel(&assets, boss, &ascension, top_h, bottom_h, t_now);
                     } else {
-                        let b_txt = format!("{} - {} : {}", boss.persona_name(), boss.title(), boss.description());
-                        let bd = measure_text(&b_txt, None, 18, 1.0);
-                        let banner_w = bd.width + 80.0;
-                        let bx = (sw - banner_w) * 0.5;
-                        let by = top_h + 4.0;
-                        draw_rectangle(bx, by, banner_w, 44.0, Color::from_rgba(98, 22, 22, 242));
-                        draw_rectangle_lines(bx, by, banner_w, 44.0, 2.2, boss.aura_color());
+                        let b_txt = if portrait_asc {
+                            format!("{} : {}", boss.persona_name(), boss.title())
+                        } else {
+                            format!("{} - {} : {}", boss.persona_name(), boss.title(), boss.description())
+                        };
+                        let banner_w = (sw - spell_right_margin - 16.0).min(760.0);
+                        let bx = 8.0;
+                        let by = top_h + 3.0;
+                        let bh = boss_strip_h - 6.0;
+                        draw_rectangle(bx, by, banner_w, bh, Color::from_rgba(98, 22, 22, 242));
+                        draw_rectangle_lines(bx, by, banner_w, bh, 2.0, boss.aura_color());
                         assets.draw_boss_emblem(
                             MetaProgress::boss_id(boss),
-                            Rect::new(bx + 8.0, by + 2.0, 40.0, 40.0),
+                            Rect::new(bx + 6.0, by + 2.0, bh - 4.0, bh - 4.0),
                             WHITE,
                         );
                         draw_text(
                             &b_txt,
-                            bx + 54.0,
-                            by + 28.0,
-                            18.0,
+                            bx + bh + 8.0,
+                            by + bh * 0.68,
+                            if portrait_asc { 15.0 } else { 16.0 },
                             Color::from_rgba(255, 238, 212, 255),
                         );
                     }
@@ -3833,13 +5104,17 @@ async fn main() {
                     // 6x4 Zen Courtyard placement grid + 4-tile Hand at bottom
                     let grid_top = top_h + boss_strip_h + 16.0;
                     let hand_h = 112.0;
-                    let avail_h = (sh - grid_top - bottom_h - hand_h - 14.0).max(180.0);
-                    let cell_h = (avail_h / ARCHITECT_ROWS as f32).clamp(64.0, 96.0);
+                    let avail_h = (sh - grid_top - bottom_h - spell_strip_h - hand_h - 14.0).max(120.0);
+                    let avail_w_arch = (sw - boss_left_margin - spell_right_margin - 44.0).max(200.0);
+                    let gap_g = if compact_asc { 6.0 } else { 12.0 };
+                    let max_cw = (avail_w_arch - (ARCHITECT_COLS - 1) as f32 * gap_g) / ARCHITECT_COLS as f32;
+                    let cell_h = (avail_h / ARCHITECT_ROWS as f32).min(max_cw / 0.86).clamp(38.0, 96.0);
                     let cell_w = cell_h * 0.86;
-                    let gap_g = 12.0;
                     let total_gw = ARCHITECT_COLS as f32 * cell_w + (ARCHITECT_COLS - 1) as f32 * gap_g;
                     let total_gh = ARCHITECT_ROWS as f32 * cell_h + (ARCHITECT_ROWS - 1) as f32 * gap_g;
-                    let gx0 = (sw - total_gw) * 0.5 + shake_x;
+                    let gx0 = boss_left_margin
+                        + (sw - boss_left_margin - spell_right_margin - total_gw) * 0.5
+                        + shake_x;
                     let gy0 = grid_top + (avail_h - total_gh) * 0.5 + shake_y;
 
                     draw_rectangle(
@@ -3894,7 +5169,13 @@ async fn main() {
                                     && !ascension.run_lost
                                     && slot_rect.contains(Vec2::new(mx, my));
                                 let will_match = active_hand_spec.is_some_and(|spec| {
-                                    architect_board.would_match_at(spec, idx, mirror_on, jokers_disabled)
+                                    architect_board.would_match_at_ext(
+                                        spec,
+                                        idx,
+                                        mirror_on,
+                                        vortex_on,
+                                        jokers_disabled,
+                                    )
                                 });
 
                                 draw_rectangle(
@@ -3934,14 +5215,15 @@ async fn main() {
                         }
                     }
 
-                    // Draw 4-tile Hand centered above bottom bar
-                    let hand_y = sh - bottom_h - hand_h + 10.0;
+                    // Draw 4-tile Hand centered above bottom bar (or spell strip on portrait)
+                    let hand_y = sh - bottom_h - spell_strip_h - hand_h + 10.0;
                     let hw = 66.0;
                     let hh = 86.0;
                     let hgap = 20.0;
                     let hlen = architect_board.hand.len();
                     let h_total = hlen as f32 * hw + (hlen.saturating_sub(1)) as f32 * hgap;
-                    let hx0 = (sw - h_total) * 0.5;
+                    let hx0 = boss_left_margin
+                        + (sw - boss_left_margin - spell_right_margin - h_total) * 0.5;
 
                     draw_text(
                         "MAIN (cliquez une tuile puis une case verte pour fusionner) :",
@@ -3982,10 +5264,11 @@ async fn main() {
 
                     // Handle placement!
                     if let (Some(hi), Some(slot_idx)) = (selected_hand, clicked_slot) {
-                        if let Some(res) = architect_board.place_tile(
+                        if let Some(res) = architect_board.place_tile_ext(
                             hi,
                             slot_idx,
                             mirror_on,
+                            vortex_on,
                             jokers_disabled,
                         ) {
                             let r = slot_idx / ARCHITECT_COLS;
@@ -4001,12 +5284,19 @@ async fn main() {
                                 };
                                 let jade_rem = architect_board.active_jade_count();
                                 let bag_j = ascension.bag.joker_count();
-                                let (_base, mult, total, coins_gained, penalty, speed_ok) =
+                                let (_base, mult, total, coins_gained, penalty, speed_ok, forge_hit) =
                                     ascension.score_move(&mv, jade_rem, res.same_suit_neighbors as i64, bag_j);
-                                let before_u = snapshot_unlocks(&meta);
+                                if forge_hit {
+                                    let _ = architect_board.transform_hand_tiles(TileMaterial::Gold, 1);
+                                }
+                                let before_u = UnlockSnapshot::capture(&meta);
                                 meta.best_combo = meta.best_combo.max(ascension.combo_mult);
                                 meta.best_single_move = meta.best_single_move.max(total);
                                 meta.best_coins = meta.best_coins.max(ascension.coins);
+                                meta.best_jade_held = meta.best_jade_held.max(jade_rem as usize);
+                                if mv.specs.iter().any(|s| s.material == TileMaterial::Gold) {
+                                    meta.total_gold_pairs += 1;
+                                }
                                 if !jokers_disabled && mv.specs.iter().any(|s| s.material == TileMaterial::Joker) {
                                     meta.total_joker_pairs += 1;
                                 }
@@ -4016,7 +5306,7 @@ async fn main() {
                                 if speed_ok {
                                     meta.total_speed_pairs += 1;
                                 }
-                                if check_and_notify_unlocks(before_u, &meta, &mut floating_texts, sw, sh) {
+                                if collect_new_unlocks(&before_u, &meta, &mut pending_unlock_recap, &mut unlock_banner) {
                                     save::save_state(&settings, sounds.enabled, &meta);
                                 }
 
@@ -4084,6 +5374,13 @@ async fn main() {
                                 ascension.run_lost = true;
                                 modal_grace = 0.75;
                                 sounds.play_error();
+                                if !pending_unlock_recap.is_empty() && !recap_active {
+                                    recap_active = true;
+                                    recap_index = 0;
+                                    recap_anim_t = 0.0;
+                                    recap_grace = 0.55;
+                                    recap_after_exit = None;
+                                }
                             }
                         }
                     }
@@ -4095,8 +5392,9 @@ async fn main() {
                     let metrics = compute_board_metrics(
                         &board,
                         boss_left_margin,
+                        spell_right_margin,
                         top_h + boss_strip_h,
-                        bottom_h,
+                        bottom_h + spell_strip_h,
                         shake_x,
                         shake_y,
                         view_zoom,
@@ -4119,7 +5417,7 @@ async fn main() {
                         }
                     }
 
-                    let fog_boss = matches!(ascension.boss, Some(BossKind::BrouillardJade));
+                    let fog_boss = matches!(ascension.active_boss(), Some(BossKind::BrouillardJade));
                     for &idx in &draw_order {
                         let tile = board.tiles[idx];
                         let rect = metrics.face_rect(tile.pos.x, tile.pos.y, tile.pos.z);
@@ -4152,6 +5450,7 @@ async fn main() {
                         && !ascension.level_won
                         && !ascension.pending_win_celebration
                         && !ascension.run_lost
+                        && touch_gesture_cooldown <= 0.0
                         && is_mouse_button_pressed(MouseButton::Left)
                     {
                         if let Some(idx) = hovered_idx {
@@ -4166,21 +5465,40 @@ async fn main() {
                                         sounds.play_ui_click();
                                     }
                                     Some(prev) => {
-                                        if let Some(mv) = board.remove_pair_with_rules(
+                                        if let Some(mv) = board.remove_pair_ext(
                                             prev,
                                             idx,
                                             mirror_on,
+                                            vortex_on,
                                             trio_on,
                                             jokers_disabled,
                                         ) {
                                             let jade_rem = board.active_jade_count();
                                             let bag_j = ascension.bag.joker_count();
-                                            let (_base, mult, total, coins_gained, penalty, speed_ok) =
+                                            let (_base, mult, total, coins_gained, penalty, speed_ok, forge_hit) =
                                                 ascension.score_move(&mv, jade_rem, 0, bag_j);
-                                            let before_u = snapshot_unlocks(&meta);
+                                            if forge_hit {
+                                                let changed = board.transform_free_tiles(TileMaterial::Gold, 1, None);
+                                                for gp in changed {
+                                                    let gr = metrics.face_rect(gp.x, gp.y, gp.z);
+                                                    Particle::spawn_burst(
+                                                        &mut particles,
+                                                        gr.x + gr.w * 0.5,
+                                                        gr.y + gr.h * 0.5,
+                                                        14,
+                                                        Color::from_rgba(255, 214, 62, 255),
+                                                        1.0,
+                                                    );
+                                                }
+                                            }
+                                            let before_u = UnlockSnapshot::capture(&meta);
                                             meta.best_combo = meta.best_combo.max(ascension.combo_mult);
                                             meta.best_single_move = meta.best_single_move.max(total);
                                             meta.best_coins = meta.best_coins.max(ascension.coins);
+                                            meta.best_jade_held = meta.best_jade_held.max(jade_rem as usize);
+                                            if mv.specs.iter().any(|s| s.material == TileMaterial::Gold) {
+                                                meta.total_gold_pairs += 1;
+                                            }
                                             if !jokers_disabled && mv.specs.iter().any(|s| s.material == TileMaterial::Joker) {
                                                 meta.total_joker_pairs += 1;
                                             }
@@ -4190,7 +5508,7 @@ async fn main() {
                                             if speed_ok {
                                                 meta.total_speed_pairs += 1;
                                             }
-                                            if check_and_notify_unlocks(before_u, &meta, &mut floating_texts, sw, sh) {
+                                            if collect_new_unlocks(&before_u, &meta, &mut pending_unlock_recap, &mut unlock_banner) {
                                                 save::save_state(&settings, sounds.enabled, &meta);
                                             }
 
@@ -4325,6 +5643,13 @@ async fn main() {
                                                 ascension.run_lost = true;
                                                 modal_grace = 0.75;
                                                 sounds.play_error();
+                                                if !pending_unlock_recap.is_empty() && !recap_active {
+                                                    recap_active = true;
+                                                    recap_index = 0;
+                                                    recap_anim_t = 0.0;
+                                                    recap_grace = 0.55;
+                                                    recap_after_exit = None;
+                                                }
                                             }
                                         } else {
                                             selected = Some(idx);
@@ -4340,8 +5665,159 @@ async fn main() {
 
                     rem_count = board.remaining_count();
                     avail_pairs_count = board
-                        .available_pairs_with_rules(mirror_on, jokers_disabled)
+                        .available_pairs_ext(mirror_on, vortex_on, jokers_disabled)
                         .len();
+                }
+
+                // ===== ACTIVE SPELL DOCK (right flank on landscape/desktop, horizontal strip on portrait) =====
+                let (spell_tip, cast_slot) = if portrait_asc {
+                    draw_spell_strip(
+                        &assets,
+                        &ascension,
+                        sh - bottom_h - spell_strip_h,
+                        spell_strip_h,
+                        !input_blocked,
+                    )
+                } else {
+                    draw_spell_dock(
+                        &assets,
+                        &ascension,
+                        top_h,
+                        bottom_h,
+                        spell_dock_w,
+                        !input_blocked,
+                    )
+                };
+                if spell_tip.is_some() {
+                    pending_tooltip = spell_tip;
+                }
+                if let Some(slot) = cast_slot {
+                    if slot < ascension.spells.len() {
+                        let sp = ascension.spells.remove(slot);
+                        ascension.run_spells_cast += 1;
+                        ascension.spell_cast_this_round = true;
+                        let before_u = UnlockSnapshot::capture(&meta);
+                        meta.total_spells_cast += 1;
+                        meta.mark_spell(sp);
+                        sounds.play_big_score();
+                        screen_shake = 0.45;
+                        shockwaves.push(Shockwave::new(sw * 0.5, sh * 0.48, 220.0, sp.accent()));
+                        let cast_msg = match sp {
+                            SpellKind::ToucheOr => {
+                                if is_architect {
+                                    let n = architect_board.transform_hand_tiles(TileMaterial::Gold, 2);
+                                    format!("TOUCHE D'OR (+{n} main) !")
+                                } else {
+                                    let pos = board.transform_free_tiles(TileMaterial::Gold, 2, selected);
+                                    for p in pos {
+                                        Particle::spawn_burst(&mut particles, sw * 0.5, sh * 0.45, 12, Color::from_rgba(255, 214, 58, 255), 1.0);
+                                        let _ = p;
+                                    }
+                                    "TOUCHE D'OR (+2 tuiles) !".to_string()
+                                }
+                            }
+                            SpellKind::SouffleJade => {
+                                if is_architect {
+                                    let n = architect_board.transform_hand_tiles(TileMaterial::Jade, 2);
+                                    format!("SOUFFLE JADE (+{n} main) !")
+                                } else {
+                                    let _ = board.transform_free_tiles(TileMaterial::Jade, 2, selected);
+                                    Particle::spawn_burst(&mut particles, sw * 0.5, sh * 0.45, 18, Color::from_rgba(52, 224, 134, 255), 1.0);
+                                    "SOUFFLE DE JADE (+2) !".to_string()
+                                }
+                            }
+                            SpellKind::MasqueArcane => {
+                                if is_architect {
+                                    let _ = architect_board.transform_hand_tiles(TileMaterial::Joker, 1);
+                                } else {
+                                    let _ = board.transform_free_tiles(TileMaterial::Joker, 1, selected);
+                                }
+                                Particle::spawn_burst(&mut particles, sw * 0.5, sh * 0.45, 22, Color::from_rgba(196, 92, 248, 255), 1.15);
+                                "MASQUE ARCANE (+1 JOKER) !".to_string()
+                            }
+                            SpellKind::FoudreCelere => {
+                                if !is_architect {
+                                    if let Some((a, b)) = board.best_free_pair_ext(mirror_on, vortex_on, jokers_disabled) {
+                                        if let Some(mv) = board.remove_pair_ext(a, b, mirror_on, vortex_on, trio_on, jokers_disabled) {
+                                            let jade_rem = board.active_jade_count();
+                                            let bag_j = ascension.bag.joker_count();
+                                            let (_b, _m, total, _cg, _pen, speed_ok, forge_hit) =
+                                                ascension.score_move(&mv, jade_rem, 0, bag_j);
+                                            if forge_hit {
+                                                let _ = board.transform_free_tiles(TileMaterial::Gold, 1, None);
+                                            }
+                                            meta.best_combo = meta.best_combo.max(ascension.combo_mult);
+                                            meta.best_single_move = meta.best_single_move.max(total);
+                                            meta.best_jade_held = meta.best_jade_held.max(jade_rem as usize);
+                                            if mv.specs.iter().any(|s| s.material == TileMaterial::Gold) {
+                                                meta.total_gold_pairs += 1;
+                                            }
+                                            if mv.is_triplet || mv.specs.len() >= 3 {
+                                                meta.total_triplets += 1;
+                                            }
+                                            if speed_ok {
+                                                meta.total_speed_pairs += 1;
+                                            }
+                                            selected = None;
+                                            hint_pair = None;
+                                            format!("FOUDRE : +{total} pts !")
+                                        } else {
+                                            "FOUDRE !".to_string()
+                                        }
+                                    } else {
+                                        "Aucune paire libre !".to_string()
+                                    }
+                                } else {
+                                    ascension.score += 180;
+                                    "FOUDRE : +180 pts !".to_string()
+                                }
+                            }
+                            SpellKind::PluiePieces => {
+                                let sp_cnt = if is_architect {
+                                    architect_board.special_material_count()
+                                } else {
+                                    board.special_material_count()
+                                } as i32;
+                                let gain = 3 + sp_cnt;
+                                ascension.coins += gain;
+                                FlyingToken::spawn_coins(&mut flying_tokens, sw * 0.5, sh * 0.48, 82.0, 74.0, (gain as usize).min(10));
+                                format!("PLUIE : +{gain} Pieces !")
+                            }
+                            SpellKind::TempoInfini => {
+                                ascension.combo_mult += 3;
+                                ascension.speed_timer = ascension.speed_max;
+                                meta.best_combo = meta.best_combo.max(ascension.combo_mult);
+                                format!("TEMPO : Combo x{} !", ascension.combo_mult)
+                            }
+                            SpellKind::EclipseRouge => {
+                                ascension.eclipse_next_move = true;
+                                "ECLIPSE ROUGE : Prochain coup x3 !".to_string()
+                            }
+                            SpellKind::AlignementZen => {
+                                ascension.align_zen_moves = ascension.align_zen_moves.saturating_add(3);
+                                "ALIGNEMENT ZEN : Miroir 3 coups !".to_string()
+                            }
+                            SpellKind::BriseBoss => {
+                                ascension.boss_neutralized = true;
+                                ascension.boss_hurt_flash = 1.0;
+                                ascension.boss_taunt = "\"Mon pouvoir... brise !\"".to_string();
+                                "BOSS NEUTRALISE !".to_string()
+                            }
+                            SpellKind::ForgeAstrale => {
+                                if let Some((_t, lv)) = ascension.talismans.iter_mut().find(|(_, lv)| *lv < 3) {
+                                    *lv += 1;
+                                    format!("FORGE : Talisman Niv.{} !", *lv)
+                                } else {
+                                    ascension.coins += 6;
+                                    "FORGE : +6 Pieces (max) !".to_string()
+                                }
+                            }
+                        };
+                        meta.best_coins = meta.best_coins.max(ascension.coins);
+                        collect_new_unlocks(&before_u, &meta, &mut pending_unlock_recap, &mut unlock_banner);
+                        save::save_state(&settings, sounds.enabled, &meta);
+                        floating_texts.push(FloatingText::new(cast_msg, sw * 0.5, sh * 0.34, sp.accent(), 28.0));
+                    }
                 }
 
                 Shockwave::update_and_draw(&mut shockwaves, dt);
@@ -4366,29 +5842,59 @@ async fn main() {
                     Color::from_rgba(190, 158, 70, 170),
                 );
 
-                let shuffle_tax = if matches!(ascension.boss, Some(BossKind::TaxeImperiale)) {
+                let shuffle_tax = if matches!(ascension.active_boss(), Some(BossKind::TaxeImperiale)) {
                     3
                 } else {
                     0
                 };
                 let shuffle_lbl = if shuffle_tax > 0 {
-                    format!("Melanger ({shuffle_tax} P)")
+                    format!("Mel. ({shuffle_tax} P)")
                 } else {
                     "Melanger".to_string()
                 };
 
-                let by = sh - bottom_h + 11.0;
-                draw_zoom_controls(18.0, by + 8.0, &mut view_zoom, &mut view_pan, !input_blocked && !is_architect);
+                let asc_btns = if portrait_asc {
+                    let g = 8.0;
+                    let x0 = 12.0;
+                    let w = (sw - 24.0 - g) * 0.5;
+                    let y0 = sh - bottom_h + 8.0;
+                    let h = 34.0;
+                    draw_zoom_controls(12.0, y0 + h + 6.0, &mut view_zoom, &mut view_pan, !input_blocked && !is_architect);
+                    let w2 = (sw - 172.0 - g) * 0.5;
+                    [
+                        Rect::new(x0, y0, w, h),
+                        Rect::new(x0 + w + g, y0, w, h),
+                        Rect::new(158.0, y0 + h + 6.0, w2, h),
+                        Rect::new(158.0 + w2 + g, y0 + h + 6.0, w2, h),
+                    ]
+                } else if compact_asc {
+                    let y0 = sh - bottom_h + 7.0;
+                    draw_zoom_controls(10.0, y0, &mut view_zoom, &mut view_pan, !input_blocked && !is_architect);
+                    let gap = 8.0;
+                    let left_x = 158.0;
+                    let avail = sw - left_x - 10.0;
+                    let w = ((avail - gap * 3.0) / 4.0).clamp(80.0, 175.0);
+                    [
+                        Rect::new(left_x, y0, w, 34.0),
+                        Rect::new(left_x + w + gap, y0, w, 34.0),
+                        Rect::new(left_x + (w + gap) * 2.0, y0, w, 34.0),
+                        Rect::new(left_x + (w + gap) * 3.0, y0, w, 34.0),
+                    ]
+                } else {
+                    let by = sh - bottom_h + 11.0;
+                    draw_zoom_controls(18.0, by + 8.0, &mut view_zoom, &mut view_pan, !input_blocked && !is_architect);
+                    let gap = 14.0;
+                    let btn_w = 190.0;
+                    let start_x = (sw - (btn_w * 4.0 + gap * 3.0)) * 0.5 + 48.0;
+                    [
+                        Rect::new(start_x, by, btn_w, 50.0),
+                        Rect::new(start_x + btn_w + gap, by, btn_w, 50.0),
+                        Rect::new(start_x + (btn_w + gap) * 2.0, by, btn_w, 50.0),
+                        Rect::new(start_x + (btn_w + gap) * 3.0, by, btn_w, 50.0),
+                    ]
+                };
 
-                let gap = 14.0;
-                let btn_w = 190.0;
-                let start_x = (sw - (btn_w * 4.0 + gap * 3.0)) * 0.5 + 48.0;
-
-                let mut b_hint = Button::new(
-                    Rect::new(start_x, by, btn_w, 50.0),
-                    "Indice",
-                    Color::from_rgba(38, 108, 118, 255),
-                );
+                let mut b_hint = Button::new(asc_btns[0], "Indice", Color::from_rgba(38, 108, 118, 255));
                 b_hint.enabled = !is_architect
                     && avail_pairs_count > 0
                     && !ascension.level_won
@@ -4397,14 +5903,10 @@ async fn main() {
                     && !input_blocked;
                 if b_hint.draw_and_check() {
                     sounds.play_ui_click();
-                    hint_pair = board.find_hint_with_rules(mirror_on, jokers_disabled);
+                    hint_pair = board.find_hint_ext(mirror_on, vortex_on, jokers_disabled);
                 }
 
-                let mut b_shuf = Button::new(
-                    Rect::new(start_x + btn_w + gap, by, btn_w, 50.0),
-                    shuffle_lbl,
-                    Color::from_rgba(126, 92, 36, 255),
-                );
+                let mut b_shuf = Button::new(asc_btns[1], shuffle_lbl, Color::from_rgba(126, 92, 36, 255));
                 b_shuf.enabled = rem_count >= 2
                     && !ascension.level_won
                     && !ascension.pending_win_celebration
@@ -4430,79 +5932,68 @@ async fn main() {
                     }
                 }
 
-                draw_radio_button(
-                    Rect::new(start_x + (btn_w + gap) * 2.0, by, btn_w, 50.0),
-                    &mut sounds,
-                    !input_blocked,
-                );
+                draw_radio_button(asc_btns[2], &mut sounds, !input_blocked);
 
-                let mut b_menu = Button::new(
-                    Rect::new(start_x + (btn_w + gap) * 3.0, by, btn_w, 50.0),
-                    "Menu",
-                    Color::from_rgba(104, 52, 52, 255),
-                );
+                let mut b_menu = Button::new(asc_btns[3], "Menu", Color::from_rgba(104, 52, 52, 255));
                 b_menu.enabled = !input_blocked;
                 if b_menu.draw_and_check() {
                     sounds.play_ui_click();
-                    state = GameState::Menu;
+                    if !pending_unlock_recap.is_empty() {
+                        recap_active = true;
+                        recap_index = 0;
+                        recap_anim_t = 0.0;
+                        recap_grace = 0.35;
+                        recap_after_exit = Some(GameState::Menu);
+                    } else {
+                        state = GameState::Menu;
+                    }
                 }
 
                 if ascension.run_complete_modal && !input_blocked {
-                    let mw = (sw * 0.62).clamp(540.0, 760.0);
+                    let mw = (sw - 24.0).min(760.0);
+                    let mh = if sh < 440.0 { 250.0 } else { 288.0 };
+                    let my_box = (sh - mh) * 0.5;
                     let mx_box = (sw - mw) * 0.5;
-                    draw_rectangle(
-                        mx_box,
-                        sh * 0.25,
-                        mw,
-                        270.0,
-                        Color::from_rgba(16, 36, 26, 248),
-                    );
-                    draw_rectangle_lines(
-                        mx_box,
-                        sh * 0.25,
-                        mw,
-                        270.0,
-                        4.0,
-                        Color::from_rgba(255, 214, 72, 255),
-                    );
+                    draw_rectangle(mx_box, my_box, mw, mh, Color::from_rgba(16, 36, 26, 248));
+                    draw_rectangle_lines(mx_box, my_box, mw, mh, 4.0, Color::from_rgba(255, 214, 72, 255));
                     draw_centered_wrapped_text(
                         "VICTOIRE ! Boss Final vaincu !",
                         sw * 0.5,
-                        sh * 0.25 + 56.0,
-                        mw - 48.0,
-                        36.0,
-                        40.0,
+                        my_box + 46.0,
+                        mw - 32.0,
+                        if mw < 420.0 { 26.0 } else { 36.0 },
+                        38.0,
                         Color::from_rgba(255, 224, 102, 255),
                     );
                     draw_centered_wrapped_text(
                         &format!("Score : {} / {}", ascension.score, ascension.target),
                         sw * 0.5,
-                        sh * 0.25 + 98.0,
-                        mw - 48.0,
-                        24.0,
+                        my_box + 90.0,
+                        mw - 32.0,
+                        if mw < 420.0 { 20.0 } else { 25.0 },
                         26.0,
                         Color::from_rgba(214, 242, 220, 255),
                     );
                     draw_centered_wrapped_text(
-                        "Set Trio d'Or debloque ! Voulez-vous pousser votre build en Mode Infini ?",
+                        "Set Trio d'Or debloque ! Pousser votre build en Mode Infini ?",
                         sw * 0.5,
-                        sh * 0.25 + 136.0,
-                        mw - 60.0,
-                        19.0,
-                        23.0,
+                        my_box + 130.0,
+                        mw - 36.0,
+                        if mw < 420.0 { 17.0 } else { 22.0 },
+                        24.0,
                         Color::from_rgba(222, 186, 255, 245),
                     );
-                    let gap_b = 18.0;
-                    let bw = 240.0;
+                    let gap_b = 12.0;
+                    let bw = ((mw - 40.0 - gap_b) * 0.5).min(262.0);
                     let bx = sw * 0.5 - bw - gap_b * 0.5;
                     let mut endless_btn = Button::new(
-                        Rect::new(bx, sh * 0.25 + 190.0, bw, 52.0),
-                        "Mode Infini (Acte 5+)",
+                        Rect::new(bx, my_box + mh - 70.0, bw, 50.0),
+                        "Mode Infini",
                         Color::from_rgba(128, 56, 178, 255),
                     );
                     let mut menu_btn = Button::new(
-                        Rect::new(bx + bw + gap_b, sh * 0.25 + 190.0, bw, 52.0),
-                        "Retour au Menu",
+                        Rect::new(bx + bw + gap_b, my_box + mh - 70.0, bw, 50.0),
+                        "Menu",
                         Color::from_rgba(104, 52, 52, 255),
                     );
                     endless_btn.enabled = modal_grace <= 0.0;
@@ -4519,69 +6010,55 @@ async fn main() {
                         state = GameState::Menu;
                     }
                 } else if ascension.level_won && !input_blocked {
-                    let mw = (sw * 0.58).clamp(520.0, 740.0);
+                    let mw = (sw - 24.0).min(740.0);
+                    let mh = if sh < 440.0 { 232.0 } else { 262.0 };
+                    let my_box = (sh - mh) * 0.5;
                     let mx_box = (sw - mw) * 0.5;
-                    draw_rectangle(
-                        mx_box,
-                        sh * 0.28,
-                        mw,
-                        244.0,
-                        Color::from_rgba(16, 36, 26, 245),
-                    );
-                    draw_rectangle_lines(
-                        mx_box,
-                        sh * 0.28,
-                        mw,
-                        244.0,
-                        3.5,
-                        Color::from_rgba(255, 214, 92, 255),
-                    );
+                    draw_rectangle(mx_box, my_box, mw, mh, Color::from_rgba(16, 36, 26, 245));
+                    draw_rectangle_lines(mx_box, my_box, mw, mh, 3.5, Color::from_rgba(255, 214, 92, 255));
                     let msg = if ascension.boss.is_some() {
                         format!("Boss de l'Acte {} vaincu !", ascension.act)
                     } else {
-                        format!(
-                            "Acte {} - Manche {} reussie !",
-                            ascension.act, ascension.round_in_act
-                        )
+                        format!("Acte {} - Manche {} reussie !", ascension.act, ascension.round_in_act)
                     };
                     draw_centered_wrapped_text(
                         &msg,
                         sw * 0.5,
-                        sh * 0.28 + 56.0,
-                        mw - 48.0,
-                        34.0,
-                        38.0,
+                        my_box + 46.0,
+                        mw - 32.0,
+                        if mw < 420.0 { 24.0 } else { 34.0 },
+                        36.0,
                         Color::from_rgba(255, 224, 110, 255),
                     );
                     draw_centered_wrapped_text(
                         &format!("Score : {} / {}", ascension.score, ascension.target),
                         sw * 0.5,
-                        sh * 0.28 + 94.0,
-                        mw - 48.0,
-                        23.0,
+                        my_box + 90.0,
+                        mw - 32.0,
+                        if mw < 420.0 { 20.0 } else { 25.0 },
                         26.0,
                         Color::from_rgba(210, 238, 216, 255),
                     );
                     draw_centered_wrapped_text(
                         &ascension.last_payout_summary,
                         sw * 0.5,
-                        sh * 0.28 + 130.0,
-                        mw - 48.0,
-                        20.0,
+                        my_box + 128.0,
+                        mw - 32.0,
+                        if mw < 420.0 { 17.0 } else { 22.0 },
                         24.0,
                         Color::from_rgba(255, 218, 86, 255),
                     );
 
-                    let gap_b = 18.0;
-                    let bw = 220.0;
+                    let gap_b = 12.0;
+                    let bw = ((mw - 40.0 - gap_b) * 0.5).min(240.0);
                     let bx = sw * 0.5 - bw - gap_b * 0.5;
                     let mut shop_btn = Button::new(
-                        Rect::new(bx, sh * 0.28 + 164.0, bw, 52.0),
-                        "Ouvrir la Boutique",
+                        Rect::new(bx, my_box + mh - 68.0, bw, 50.0),
+                        "Boutique",
                         Color::from_rgba(38, 124, 78, 255),
                     );
                     let mut menu_btn = Button::new(
-                        Rect::new(bx + bw + gap_b, sh * 0.28 + 164.0, bw, 52.0),
+                        Rect::new(bx + bw + gap_b, my_box + mh - 68.0, bw, 50.0),
                         "Menu",
                         Color::from_rgba(104, 52, 52, 255),
                     );
@@ -4598,41 +6075,31 @@ async fn main() {
                         state = GameState::Menu;
                     }
                 } else if ascension.run_lost && !input_blocked {
-                    draw_rectangle(
-                        sw * 0.24,
-                        sh * 0.30,
-                        sw * 0.52,
-                        206.0,
-                        Color::from_rgba(38, 18, 18, 245),
-                    );
-                    draw_rectangle_lines(
-                        sw * 0.24,
-                        sh * 0.30,
-                        sw * 0.52,
-                        206.0,
-                        3.5,
-                        Color::from_rgba(220, 86, 76, 255),
-                    );
+                    let mw = (sw - 24.0).min(640.0);
+                    let my_box = (sh - 206.0) * 0.5;
+                    let mx_box = (sw - mw) * 0.5;
+                    draw_rectangle(mx_box, my_box, mw, 206.0, Color::from_rgba(38, 18, 18, 245));
+                    draw_rectangle_lines(mx_box, my_box, mw, 206.0, 3.5, Color::from_rgba(220, 86, 76, 255));
                     draw_centered_wrapped_text(
                         "Fin de partie - Score insuffisant",
                         sw * 0.5,
-                        sh * 0.30 + 64.0,
-                        sw * 0.48,
-                        30.0,
-                        34.0,
+                        my_box + 56.0,
+                        mw - 32.0,
+                        if mw < 420.0 { 22.0 } else { 30.0 },
+                        32.0,
                         Color::from_rgba(255, 190, 180, 255),
                     );
 
-                    let gap_b = 18.0;
-                    let bw = 210.0;
+                    let gap_b = 12.0;
+                    let bw = ((mw - 40.0 - gap_b) * 0.5).min(210.0);
                     let bx = sw * 0.5 - bw - gap_b * 0.5;
                     let mut retry_btn = Button::new(
-                        Rect::new(bx, sh * 0.30 + 124.0, bw, 50.0),
+                        Rect::new(bx, my_box + 126.0, bw, 48.0),
                         "Rejouer",
                         Color::from_rgba(148, 58, 42, 255),
                     );
                     let mut menu_btn = Button::new(
-                        Rect::new(bx + bw + gap_b, sh * 0.30 + 124.0, bw, 50.0),
+                        Rect::new(bx + bw + gap_b, my_box + 126.0, bw, 48.0),
                         "Menu",
                         Color::from_rgba(104, 52, 52, 255),
                     );
@@ -4676,113 +6143,191 @@ async fn main() {
             }
 
             GameState::Shop => {
-                let top_h = 80.0;
+                let compact_sh = layout.phone_mode || sw < 1040.0 || sh < 520.0;
+                let portrait_sh = layout.portrait || sw < 680.0;
+                let top_h = if portrait_sh { 92.0 } else if compact_sh { 54.0 } else { 80.0 };
                 draw_top_bar_bg(sw, top_h);
 
-                let title = format!("Boutique  -  Pieces : {} P", ascension.coins);
+                let title = format!("Boutique - {} P", ascension.coins);
                 draw_text(
                     &title,
-                    22.0,
-                    48.0,
-                    28.0,
+                    if compact_sh { 12.0 } else { 22.0 },
+                    if portrait_sh { 30.0 } else if compact_sh { 34.0 } else { 50.0 },
+                    if compact_sh { 22.0 } else { 30.0 },
                     Color::from_rgba(255, 214, 92, 255),
                 );
 
                 let slot_info = format!(
-                    "Tal: {}/4  |  Sc: {}/2",
+                    "Tal: {}/4 | Sc: {}/2 | Srt: {}/{}",
                     ascension.talismans.len(),
-                    ascension.seals.len()
-                );
-                draw_text(
-                    &slot_info,
-                    sw - 700.0,
-                    47.0,
-                    20.0,
-                    Color::from_rgba(220, 236, 224, 245),
+                    ascension.seals.len(),
+                    ascension.spells.len(),
+                    ascension.max_spell_slots()
                 );
 
-                let b_coll = Button::new(
-                    Rect::new(sw - 504.0, 20.0, 110.0, 40.0),
-                    "Collection",
-                    Color::from_rgba(108, 62, 128, 255),
-                );
-                let b_info = Button::new(
-                    Rect::new(sw - 384.0, 20.0, 104.0, 40.0),
-                    "Familles",
-                    Color::from_rgba(42, 86, 108, 255),
-                );
-                let b_set = Button::new(
-                    Rect::new(sw - 270.0, 20.0, 122.0, 40.0),
-                    "Parametres",
-                    Color::from_rgba(88, 78, 54, 255),
-                );
-                let b_menu = Button::new(
-                    Rect::new(sw - 138.0, 20.0, 118.0, 40.0),
-                    "Menu",
-                    Color::from_rgba(104, 52, 52, 255),
-                );
-                if b_coll.draw_and_check() && !input_blocked {
-                    sounds.play_ui_click();
-                    selected_collection_item = None;
-                    modal = ActiveModal::Collection;
-                }
-                if b_info.draw_and_check() && !input_blocked {
-                    sounds.play_ui_click();
-                    selected_info_suit = None;
-                    modal = ActiveModal::Info;
-                }
-                if b_set.draw_and_check() && !input_blocked {
-                    sounds.play_ui_click();
-                    modal = ActiveModal::Settings;
-                }
-                if b_menu.draw_and_check() && !input_blocked {
-                    sounds.play_ui_click();
-                    state = GameState::Menu;
+                if portrait_sh {
+                    draw_text(&slot_info, 12.0, 72.0, 16.0, Color::from_rgba(220, 236, 224, 248));
+                    let b_coll = Button::new(Rect::new(sw - 228.0, 10.0, 50.0, 32.0), "Cod.", Color::from_rgba(108, 62, 128, 255));
+                    let b_info = Button::new(Rect::new(sw - 172.0, 10.0, 48.0, 32.0), "Fam.", Color::from_rgba(42, 86, 108, 255));
+                    let b_set = Button::new(Rect::new(sw - 118.0, 10.0, 54.0, 32.0), "Par.", Color::from_rgba(88, 78, 54, 255));
+                    let b_menu = Button::new(Rect::new(sw - 58.0, 10.0, 48.0, 32.0), "Menu", Color::from_rgba(104, 52, 52, 255));
+                    if b_coll.draw_and_check() && !input_blocked {
+                        sounds.play_ui_click();
+                        selected_collection_item = None;
+                        modal = ActiveModal::Collection;
+                    }
+                    if b_info.draw_and_check() && !input_blocked {
+                        sounds.play_ui_click();
+                        selected_info_suit = None;
+                        modal = ActiveModal::Info;
+                    }
+                    if b_set.draw_and_check() && !input_blocked {
+                        sounds.play_ui_click();
+                        modal = ActiveModal::Settings;
+                    }
+                    if b_menu.draw_and_check() && !input_blocked {
+                        sounds.play_ui_click();
+                        if !pending_unlock_recap.is_empty() {
+                            recap_active = true;
+                            recap_index = 0;
+                            recap_anim_t = 0.0;
+                            recap_grace = 0.35;
+                            recap_after_exit = Some(GameState::Menu);
+                        } else {
+                            state = GameState::Menu;
+                        }
+                    }
+                } else {
+                    if !compact_sh {
+                        draw_text(&slot_info, sw - 788.0, 48.0, 20.0, Color::from_rgba(220, 236, 224, 248));
+                    } else {
+                        draw_text(&slot_info, 210.0, 34.0, 15.0, Color::from_rgba(220, 236, 224, 248));
+                    }
+                    let bh = if compact_sh { 34.0 } else { 40.0 };
+                    let by = (top_h - bh) * 0.5;
+                    let (w_c, w_i, w_s, w_m, g) = if compact_sh {
+                        (56.0, 52.0, 60.0, 56.0, 6.0)
+                    } else {
+                        (110.0, 104.0, 122.0, 118.0, 10.0)
+                    };
+                    let x_m = sw - w_m - 12.0;
+                    let x_s = x_m - g - w_s;
+                    let x_i = x_s - g - w_i;
+                    let x_c = x_i - g - w_c;
+                    let b_coll = Button::new(Rect::new(x_c, by, w_c, bh), if compact_sh { "Cod." } else { "Collection" }, Color::from_rgba(108, 62, 128, 255));
+                    let b_info = Button::new(Rect::new(x_i, by, w_i, bh), if compact_sh { "Fam." } else { "Familles" }, Color::from_rgba(42, 86, 108, 255));
+                    let b_set = Button::new(Rect::new(x_s, by, w_s, bh), if compact_sh { "Param." } else { "Parametres" }, Color::from_rgba(88, 78, 54, 255));
+                    let b_menu = Button::new(Rect::new(x_m, by, w_m, bh), "Menu", Color::from_rgba(104, 52, 52, 255));
+                    if b_coll.draw_and_check() && !input_blocked {
+                        sounds.play_ui_click();
+                        selected_collection_item = None;
+                        modal = ActiveModal::Collection;
+                    }
+                    if b_info.draw_and_check() && !input_blocked {
+                        sounds.play_ui_click();
+                        selected_info_suit = None;
+                        modal = ActiveModal::Info;
+                    }
+                    if b_set.draw_and_check() && !input_blocked {
+                        sounds.play_ui_click();
+                        modal = ActiveModal::Settings;
+                    }
+                    if b_menu.draw_and_check() && !input_blocked {
+                        sounds.play_ui_click();
+                        if !pending_unlock_recap.is_empty() {
+                            recap_active = true;
+                            recap_index = 0;
+                            recap_anim_t = 0.0;
+                            recap_grace = 0.35;
+                            recap_after_exit = Some(GameState::Menu);
+                        } else {
+                            state = GameState::Menu;
+                        }
+                    }
                 }
 
                 let (g_cnt, j_cnt, k_cnt) = ascension.bag.material_counts();
-                let bag_str = format!(
-                    "Sac (52 tuiles) : {} Or  |  {} Jade  |  {} / 4 Joker (?)",
-                    g_cnt, j_cnt, k_cnt
-                );
-                draw_text(
-                    &bag_str,
-                    82.0,
-                    top_h + 34.0,
-                    20.0,
-                    Color::from_rgba(218, 236, 222, 240),
-                );
+                let (tray_y, tray_tw, tray_th, tray_gap, cards_top) = if portrait_sh {
+                    // Compact boss line + stacked owned Power Tray + owned Spells Tray
+                    assets.draw_boss_emblem(
+                        MetaProgress::boss_id(ascension.upcoming_boss),
+                        Rect::new(12.0, top_h + 6.0, 32.0, 32.0),
+                        WHITE,
+                    );
+                    draw_text(
+                        &format!("Boss A{}: {} | Sac: {} Or/{} Jade/{} Jk", ascension.act, ascension.upcoming_boss.persona_name(), g_cnt, j_cnt, k_cnt),
+                        50.0,
+                        top_h + 28.0,
+                        14.0,
+                        Color::from_rgba(255, 198, 174, 245),
+                    );
+                    (top_h + 56.0, 38.0, 48.0, 4.0, top_h + 152.0)
+                } else if compact_sh {
+                    assets.draw_boss_emblem(
+                        MetaProgress::boss_id(ascension.upcoming_boss),
+                        Rect::new(12.0, top_h + 8.0, 36.0, 36.0),
+                        WHITE,
+                    );
+                    draw_text(
+                        &format!("Boss A{}: {}", ascension.act, ascension.upcoming_boss.persona_name()),
+                        54.0,
+                        top_h + 24.0,
+                        14.0,
+                        Color::from_rgba(255, 184, 162, 245),
+                    );
+                    draw_text(
+                        &format!("Sac: {} Or | {} Jade | {}/4 Jk", g_cnt, j_cnt, k_cnt),
+                        54.0,
+                        top_h + 44.0,
+                        14.0,
+                        Color::from_rgba(218, 236, 222, 245),
+                    );
+                    (top_h + 18.0, 36.0, 44.0, 4.0, top_h + 94.0)
+                } else {
+                    let bag_str = format!("Sac (52) : {} Or | {} Jade | {}/4 Joker", g_cnt, j_cnt, k_cnt);
+                    draw_text(&bag_str, 80.0, top_h + 32.0, 20.0, Color::from_rgba(218, 236, 222, 245));
+                    let boss_preview = format!(
+                        "Boss (Acte {}) : {} ({})",
+                        ascension.act,
+                        ascension.upcoming_boss.persona_name(),
+                        ascension.upcoming_boss.description()
+                    );
+                    assets.draw_boss_emblem(
+                        MetaProgress::boss_id(ascension.upcoming_boss),
+                        Rect::new(22.0, top_h + 14.0, 48.0, 48.0),
+                        WHITE,
+                    );
+                    draw_wrapped_text(
+                        &boss_preview,
+                        80.0,
+                        top_h + 56.0,
+                        (sw - 640.0).clamp(320.0, 560.0),
+                        17.0,
+                        21.0,
+                        Color::from_rgba(255, 174, 152, 245),
+                    );
+                    (top_h + 18.0, 50.0, 66.0, 6.0, top_h + 128.0)
+                };
 
-                let boss_preview = format!(
-                    "Prochain Boss (Acte {}) : {} ({})",
-                    ascension.act,
-                    ascension.upcoming_boss.persona_name(),
-                    ascension.upcoming_boss.description()
-                );
-                assets.draw_boss_emblem(
-                    MetaProgress::boss_id(ascension.upcoming_boss),
-                    Rect::new(26.0, top_h + 14.0, 48.0, 48.0),
-                    WHITE,
-                );
-                draw_text(
-                    &boss_preview,
-                    82.0,
-                    top_h + 60.0,
-                    18.0,
-                    Color::from_rgba(255, 174, 152, 240),
-                );
-
-                // Shop owned Power Tile Tray (right side of header strip) with Reorder + Sell/Replace!
-                let tray_x = (sw - 426.0).max(580.0);
+                // Shop owned Power Tile Tray + Owned Spells Tray
+                let spell_step = tray_tw + tray_gap;
+                let power_w = 6.0 * spell_step + 12.0;
+                let spell_tray_w = ascension.max_spell_slots() as f32 * spell_step + 10.0;
+                let (tray_x, sp_tray_x, sp_tray_y) = if portrait_sh {
+                    (12.0, sw - spell_tray_w - 8.0, tray_y)
+                } else {
+                    let tx = (sw - power_w - spell_tray_w - 18.0).max(if compact_sh { 290.0 } else { 520.0 });
+                    (tx, tx + power_w + 8.0, tray_y)
+                };
                 let (shop_tip, sold_any) = draw_power_tray(
                     &assets,
                     &mut ascension,
                     &sounds,
                     tray_x,
-                    top_h + 16.0,
-                    58.0,
-                    74.0,
-                    8.0,
+                    tray_y,
+                    tray_tw,
+                    tray_th,
+                    tray_gap,
                     !input_blocked,
                     true,
                     false,
@@ -4793,31 +6338,82 @@ async fn main() {
                 if shop_tip.is_some() {
                     pending_tooltip = shop_tip;
                 }
-                if sold_any {
+                let (sp_shop_tip, sold_sp) = draw_shop_spells_tray(
+                    &assets,
+                    &mut ascension,
+                    &sounds,
+                    sp_tray_x,
+                    sp_tray_y,
+                    tray_tw,
+                    tray_th,
+                    tray_gap,
+                    !input_blocked,
+                    &mut flying_tokens,
+                );
+                if sp_shop_tip.is_some() {
+                    pending_tooltip = sp_shop_tip;
+                }
+                if sold_any || sold_sp {
+                    let before_u = UnlockSnapshot::capture(&meta);
+                    meta.best_coins = meta.best_coins.max(ascension.coins);
+                    collect_new_unlocks(&before_u, &meta, &mut pending_unlock_recap, &mut unlock_banner);
                     save::save_state(&settings, sounds.enabled, &meta);
                 }
 
-                let card_gap = 18.0;
-                let card_w = ((sw - 64.0 - card_gap * 3.0) / 4.0).clamp(210.0, 310.0);
-                let card_h = (sh - top_h - 134.0 - 94.0).clamp(265.0, 340.0);
-                let total_cw = card_w * 4.0 + card_gap * 3.0;
-                let start_cx = (sw - total_cw) * 0.5;
-                let card_y = top_h + 130.0;
-
+                let bottom_pad = if compact_sh && !portrait_sh { 56.0 } else { 80.0 };
+                let card_count = ascension.shop_items.len().max(1);
                 let full_talismans = ascension.talismans.len() >= 4;
                 let full_seals = ascension.seals.len() >= 2;
+                let full_spells = ascension.spells.len() >= ascension.max_spell_slots();
                 let mut buy_idx: Option<usize> = None;
-                for (i, item) in ascension.shop_items.iter().enumerate() {
-                    let rect = Rect::new(
-                        start_cx + (i as f32) * (card_w + card_gap),
-                        card_y,
-                        card_w,
-                        card_h,
-                    );
-                    if item.draw_card(&assets, rect, ascension.coins, full_talismans, full_seals)
-                        && !input_blocked
-                    {
-                        buy_idx = Some(i);
+
+                if portrait_sh {
+                    // 3 + 2 grid on narrow portrait screens so every card stays readable and tappable!
+                    let card_gap = 8.0;
+                    let avail_h = (sh - cards_top - bottom_pad - card_gap).max(320.0);
+                    let row_h = (avail_h * 0.5).clamp(185.0, 260.0);
+                    let row0_n = card_count.min(3);
+                    let row0_w = (sw - 20.0 - card_gap * (row0_n - 1) as f32) / row0_n as f32;
+                    let row1_n = card_count.saturating_sub(3);
+                    let row1_w = row0_w;
+                    let row1_total = row1_n as f32 * row1_w + row1_n.saturating_sub(1) as f32 * card_gap;
+                    let row1_x0 = (sw - row1_total) * 0.5;
+                    for (i, item) in ascension.shop_items.iter().enumerate() {
+                        let rect = if i < 3 {
+                            Rect::new(10.0 + i as f32 * (row0_w + card_gap), cards_top, row0_w, row_h)
+                        } else {
+                            let j = i - 3;
+                            Rect::new(row1_x0 + j as f32 * (row1_w + card_gap), cards_top + row_h + card_gap, row1_w, row_h)
+                        };
+                        if item.draw_card(&assets, rect, ascension.coins, full_talismans, full_seals, full_spells) && !input_blocked {
+                            buy_idx = Some(i);
+                        }
+                    }
+                } else {
+                    let card_gap = if compact_sh { 8.0 } else { 14.0 };
+                    let card_w = ((sw - if compact_sh { 20.0 } else { 48.0 } - card_gap * (card_count - 1) as f32) / card_count as f32)
+                        .clamp(138.0, 260.0);
+                    let card_h = (sh - cards_top - bottom_pad - if compact_sh { 8.0 } else { 14.0 }).clamp(172.0, 345.0);
+                    let total_cw = card_w * card_count as f32 + card_gap * (card_count - 1) as f32;
+                    let start_cx = (sw - total_cw) * 0.5;
+                    for (i, item) in ascension.shop_items.iter().enumerate() {
+                        let rect = Rect::new(
+                            start_cx + (i as f32) * (card_w + card_gap),
+                            cards_top,
+                            card_w,
+                            card_h,
+                        );
+                        if item.draw_card(
+                            &assets,
+                            rect,
+                            ascension.coins,
+                            full_talismans,
+                            full_seals,
+                            full_spells,
+                        ) && !input_blocked
+                        {
+                            buy_idx = Some(i);
+                        }
                     }
                 }
 
@@ -4828,13 +6424,14 @@ async fn main() {
                     }
                 }
 
-                let gap = 18.0;
-                let bw = 230.0;
+                let gap = if compact_sh { 10.0 } else { 18.0 };
+                let bw = ((sw - 28.0 - gap * 2.0) / 3.0).min(230.0);
+                let bh = if compact_sh && !portrait_sh { 40.0 } else { 52.0 };
                 let bx = (sw - (bw * 3.0 + gap * 2.0)) * 0.5;
-                let by = sh - 80.0;
+                let by = sh - bh - if compact_sh && !portrait_sh { 8.0 } else { 16.0 };
 
                 let mut reroll_btn = Button::new(
-                    Rect::new(bx, by, bw, 52.0),
+                    Rect::new(bx, by, bw, bh),
                     format!("Relancer ({} P)", ascension.reroll_cost),
                     Color::from_rgba(128, 92, 36, 255),
                 );
@@ -4848,16 +6445,16 @@ async fn main() {
                     sounds.play_shuffle();
                 }
 
-                draw_radio_button(Rect::new(bx + bw + gap, by, bw, 52.0), &mut sounds, !input_blocked);
+                draw_radio_button(Rect::new(bx + bw + gap, by, bw, bh), &mut sounds, !input_blocked);
 
                 let next_lbl = if ascension.round_in_act == 2 {
-                    "Affronter le BOSS !"
+                    "BOSS !"
                 } else {
-                    "Manche suivante"
+                    "Suivant"
                 };
                 let mut next_btn = Button::new(
-                    Rect::new(bx + (bw + gap) * 2.0, by, bw, 52.0),
-                    next_lbl,
+                    Rect::new(bx + (bw + gap) * 2.0, by, bw, bh),
+                    if compact_sh { next_lbl } else if ascension.round_in_act == 2 { "Affronter le BOSS !" } else { "Manche suivante" },
                     if ascension.round_in_act == 2 {
                         Color::from_rgba(164, 48, 46, 255)
                     } else {
@@ -4867,7 +6464,9 @@ async fn main() {
                 next_btn.enabled = !input_blocked;
                 if next_btn.draw_and_check() {
                     sounds.play_ui_click();
+                    let before_u = UnlockSnapshot::capture(&meta);
                     ascension.advance_round(&mut ui_rng, &mut meta);
+                    collect_new_unlocks(&before_u, &meta, &mut pending_unlock_recap, &mut unlock_banner);
                     save::save_state(&settings, sounds.enabled, &meta);
                     if ascension.starter == AscensionStarter::Architecte {
                         architect_board = ArchitectBoard::new(&ascension.bag, ui_rng.next_u64());
@@ -4899,12 +6498,26 @@ async fn main() {
             ActiveModal::None => {}
             ActiveModal::Settings => {
                 let mut snd_flag = sounds.enabled;
-                let act = draw_settings_modal(&assets, &mut settings, &mut snd_flag);
+                let act = draw_settings_modal(
+                    &assets,
+                    &mut settings,
+                    &mut snd_flag,
+                    settings_save_feedback.as_deref(),
+                    APP_VERSION,
+                    layout.device_label(),
+                );
                 if snd_flag != sounds.enabled {
                     sounds.set_enabled(snd_flag);
                 }
                 if act.test_gong {
                     sounds.play_gong();
+                } else if act.export_save {
+                    sounds.play_ui_click();
+                    let msg = save::export_save(&settings, sounds.enabled, &meta);
+                    settings_save_feedback = Some(msg.to_string());
+                } else if act.import_save {
+                    sounds.play_ui_click();
+                    save::request_import_save();
                 } else if act.clicked_any {
                     sounds.play_ui_click();
                     save::save_state(&settings, sounds.enabled, &meta);
@@ -4934,6 +6547,7 @@ async fn main() {
                 }
                 if act.close {
                     save::save_state(&settings, sounds.enabled, &meta);
+                    settings_save_feedback = None;
                     modal = ActiveModal::None;
                 }
             }
@@ -4960,11 +6574,59 @@ async fn main() {
                     &meta,
                     &mut collection_tab,
                     &mut talisman_filter,
+                    &mut collection_page,
                     &mut selected_collection_item,
                 ) {
                     sounds.play_ui_click();
                     selected_collection_item = None;
                     modal = ActiveModal::None;
+                }
+            }
+        }
+
+        // Crisp live top-center golden Unlock notification toast
+        if let Some((ref msg, life)) = unlock_banner {
+            if !recap_active {
+                let alpha = (life / 0.5).clamp(0.0, 1.0);
+                let bd = measure_text(msg, None, 22, 1.0);
+                let bw = bd.width + 44.0;
+                let bx = (sw - bw) * 0.5;
+                let by = 14.0;
+                draw_rectangle(bx, by, bw, 42.0, Color::new(0.07, 0.16, 0.11, 0.96 * alpha));
+                draw_rectangle_lines(bx, by, bw, 42.0, 2.5, Color::new(1.0, 0.86, 0.34, alpha));
+                draw_text(msg, bx + 22.0, by + 28.0, 22.0, Color::new(1.0, 0.90, 0.42, alpha));
+            }
+        }
+
+        // Ceremonial 1-by-1 End-of-Game Unlock Recap Modal
+        if recap_active {
+            if draw_unlock_recap_modal(
+                &assets,
+                &pending_unlock_recap,
+                recap_index,
+                recap_anim_t,
+                recap_grace <= 0.0,
+            ) {
+                sounds.play_pair_combo((recap_index + 2) as i32);
+                Particle::spawn_burst(
+                    &mut particles,
+                    sw * 0.5,
+                    sh * 0.44,
+                    24,
+                    Color::from_rgba(255, 224, 96, 255),
+                    1.25,
+                );
+                if recap_index + 1 < pending_unlock_recap.len() {
+                    recap_index += 1;
+                    recap_anim_t = 0.0;
+                    recap_grace = 0.25;
+                } else {
+                    recap_active = false;
+                    recap_index = 0;
+                    pending_unlock_recap.clear();
+                    if let Some(dest) = recap_after_exit.take() {
+                        state = dest;
+                    }
                 }
             }
         }

@@ -4,7 +4,7 @@
   "description": "Mahjong Solitaire 2.5D avec Mode Classique et Mode Ascension",
   "start_url": "./index.html",
   "display": "standalone",
-  "orientation": "landscape",
+  "orientation": "any",
   "background_color": "#113625",
   "theme_color": "#113625",
   "icons": [
