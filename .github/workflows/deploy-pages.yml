@@ -3,6 +3,17 @@ name: Deploy Mahjatro to GitHub Pages
 on:
   push:
     branches: ["main"]
+    paths:
+      - "src/**"
+      - "assets/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/**"
+      - "index.html"
+      - "manifest.json"
+      - "sw.js"
+      - "icon.svg"
+      - "mq_js_bundle.js"
   workflow_dispatch:
 
 permissions:

@@ -1,6 +1,6 @@
 # Mahjatro
 
-**Mahjatro** est un jeu de **Mahjong Solitaire en 2,5D** développé en **Rust** avec **macroquad**, compilé en **WebAssembly** et installable en **PWA hors ligne** (idéal sur Chromebook en écran paysage).
+**Mahjatro** est un jeu de **Mahjong Solitaire en 2,5D** développé en **Rust** avec **macroquad**, compilé en **WebAssembly** et installable en **PWA hors ligne** (sur Chromebook, ordinateur, tablette et mobile portrait/paysage).
 
 Inspiré par l'esthétique zen japonaise, les combos explosifs de *Balatro* et les modificateurs de règles de *Cursed Words*, Mahjatro est conçu pour être **lisible, accessible et 100 % open source** (licence MIT).
 
@@ -36,31 +36,64 @@ Inspiré par l'esthétique zen japonaise, les combos explosifs de *Balatro* et l
 
 ## Compiler et tester en local
 
-Prérequis : [Rust](https://rustup.rs/) et la cible WebAssembly :
+### Installation rapide et idempotente
+
+Le dépôt inclut un fichier [rust-toolchain.toml](rust-toolchain.toml) (canal `stable`, `rustfmt`, `clippy` et cible `wasm32-unknown-unknown`) ainsi qu'un script [scripts/setup-dev.sh](scripts/setup-dev.sh) relançable sans effet de bord :
 
 ```bash
-rustup target add wasm32-unknown-unknown
+make setup
+# ou sans make :
+./scripts/setup-dev.sh
 ```
 
-Vérifier, tester et compiler :
+Sur Linux sans `sudo` ni `gcc` (ex. environnement confiné / snap), utilisez la variante rootless qui installe Zig `0.17.1` (vérifié SHA-256) comme wrapper `cc` :
+
+```bash
+make setup-zig
+# ou :
+./scripts/setup-dev.sh --zig-cc
+```
+
+Ajoutez `--verify` pour lancer automatiquement `cargo test`, `cargo check` et le build WebAssembly release à la fin de l'installation.
+
+### Commandes de développement
+
+Avec `make` (`make help` pour la liste complète) :
+
+```bash
+make test       # Tests unitaires
+make check      # Verification rapide de compilation
+make wasm       # Build WebAssembly release
+make serve      # Compile en WASM et sert sur http://127.0.0.1:8080
+make dist       # Prepare dist/ a l'identique du workflow GitHub Pages
+make fmt        # Formate le code (rustfmt)
+make lint       # Analyse statique (clippy)
+```
+
+Équivalents directs sans `make` :
 
 ```bash
 cargo test
 cargo check
 cargo build --target wasm32-unknown-unknown --release
+python3 -m http.server 8080 --bind 127.0.0.1
 ```
 
-Lancer un serveur local pour jouer dans le navigateur :
+### Tester sur un téléphone (même Wi-Fi)
 
 ```bash
-python3 -m http.server 8080
+make serve HOST=0.0.0.0 PORT=8080
 ```
 
-Puis ouvrir `http://localhost:8080`.
+Puis ouvrez `http://<ip-locale-de-votre-machine>:8080` dans le navigateur du téléphone.
+
+### Rappel de versionnement PWA
+
+À chaque nouvelle version déployée, pensez à incrémenter `CACHE_NAME` dans [sw.js](sw.js) et `APP_VERSION` dans [src/main.rs](src/main.rs) afin de déclencher la bannière de mise à jour PWA.
 
 ## Déploiement automatique sur GitHub Pages
 
-Le workflow [.github/workflows/deploy-pages.yml](.github/workflows/deploy-pages.yml) compile automatiquement le projet en WebAssembly et publie le dossier `dist/` sur **GitHub Pages** à chaque `push` sur la branche `main` (ou manuellement via *Actions*).
+Le workflow [.github/workflows/deploy-pages.yml](.github/workflows/deploy-pages.yml) compile automatiquement le projet en WebAssembly et publie le dossier `dist/` sur **GitHub Pages** uniquement lorsqu'un push sur `main` modifie des fichiers applicatifs/WASM (`src/`, `assets/`, `Cargo.toml`, `Cargo.lock`, `.cargo/`, `index.html`, `manifest.json`, `sw.js`, `icon.svg`, `mq_js_bundle.js`) — ou manuellement via *Actions*. Les commits touchant uniquement la doc ou l'outillage dev (`README.md`, `Makefile`, `scripts/`, `rust-toolchain.toml`, `.gitignore`, `.github/`) ne déclenchent donc pas de nouvelle release (et `[skip ci]` dans un message de commit permet aussi d'ignorer le déploiement).
 
 Pour l'activer sur votre dépôt GitHub :
 1. Poussez ce dépôt sur GitHub (branche `main`).
