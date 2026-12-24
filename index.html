@@ -8,7 +8,24 @@
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" href="./icon.svg" type="image/svg+xml" />
   <style>
-    html, body, canvas {
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      height: 100dvh;
+      overflow: hidden;
+      background: #113625;
+      touch-action: none;
+    }
+    body {
+      position: fixed;
+      inset: 0;
+      box-sizing: border-box;
+      padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    }
+    canvas {
+      display: block;
       margin: 0;
       padding: 0;
       width: 100%;
@@ -62,6 +79,46 @@
   <script>
     window.__mahjatroPendingImport = null;
 
+    // Neutralize extreme Android global display zoom while preserving sharp DPR rendering
+    // and matching miniquad's startup-cached dpi_scale.
+    const STARTUP_DPI = Math.min(Math.max(window.devicePixelRatio || 1, 1), 2.0);
+    function computeLogicalZoom(cssW, cssH) {
+      if (cssW <= 0 || cssH <= 0) return 1.0;
+      const isPortrait = cssH > cssW * 1.05;
+      const z = isPortrait
+        ? Math.max(1.0, 390 / cssW, 680 / cssH)
+        : Math.max(1.0, 740 / cssW, 380 / cssH);
+      return Math.min(z, 1.85);
+    }
+    function effectiveDpiScale() {
+      return window.high_dpi ? STARTUP_DPI : 1;
+    }
+    function syncCanvasSize(el, cb) {
+      const rect = el.getBoundingClientRect();
+      const cssW = Math.max(1, Math.round(rect.width || el.clientWidth || window.innerWidth));
+      const cssH = Math.max(1, Math.round(rect.height || el.clientHeight || window.innerHeight));
+      const d = effectiveDpiScale();
+      const z = computeLogicalZoom(cssW, cssH);
+      const n = Math.max(1, Math.round(cssW * z * d));
+      const s = Math.max(1, Math.round(cssH * z * d));
+      if (el.width !== n || el.height !== s) {
+        el.width = n;
+        el.height = s;
+        if (cb != null) cb(n, s);
+      }
+    }
+    window.dpi_scale = effectiveDpiScale;
+    window.resize = syncCanvasSize;
+    window.mouse_relative_position = function (clientX, clientY) {
+      const rect = canvas.getBoundingClientRect();
+      const scaleX = rect.width > 0 ? canvas.width / rect.width : effectiveDpiScale();
+      const scaleY = rect.height > 0 ? canvas.height / rect.height : effectiveDpiScale();
+      return {
+        x: (clientX - rect.left) * scaleX,
+        y: (clientY - rect.top) * scaleY,
+      };
+    };
+
     const importInput = document.getElementById("import-file-input");
     importInput.addEventListener("change", () => {
       const file = importInput.files && importInput.files[0];
@@ -81,6 +138,7 @@
       name: "mahjatro_storage",
       version: 2,
       register_plugin: function (importObject) {
+        importObject.env.dpi_scale = effectiveDpiScale;
         importObject.env.mahjatro_save = function (ptr, len) {
           try {
             const bytes = new Uint8Array(wasm_memory.buffer, ptr, len);
@@ -140,6 +198,46 @@
             const text = window.__mahjatroPendingImport;
             if (text === null || text === undefined) return 0;
             window.__mahjatroPendingImport = null;
+
+    // Neutralize extreme Android global display zoom while preserving sharp DPR rendering
+    // and matching miniquad's startup-cached dpi_scale.
+    const STARTUP_DPI = Math.min(Math.max(window.devicePixelRatio || 1, 1), 2.0);
+    function computeLogicalZoom(cssW, cssH) {
+      if (cssW <= 0 || cssH <= 0) return 1.0;
+      const isPortrait = cssH > cssW * 1.05;
+      const z = isPortrait
+        ? Math.max(1.0, 390 / cssW, 680 / cssH)
+        : Math.max(1.0, 740 / cssW, 380 / cssH);
+      return Math.min(z, 1.85);
+    }
+    function effectiveDpiScale() {
+      return window.high_dpi ? STARTUP_DPI : 1;
+    }
+    function syncCanvasSize(el, cb) {
+      const rect = el.getBoundingClientRect();
+      const cssW = Math.max(1, Math.round(rect.width || el.clientWidth || window.innerWidth));
+      const cssH = Math.max(1, Math.round(rect.height || el.clientHeight || window.innerHeight));
+      const d = effectiveDpiScale();
+      const z = computeLogicalZoom(cssW, cssH);
+      const n = Math.max(1, Math.round(cssW * z * d));
+      const s = Math.max(1, Math.round(cssH * z * d));
+      if (el.width !== n || el.height !== s) {
+        el.width = n;
+        el.height = s;
+        if (cb != null) cb(n, s);
+      }
+    }
+    window.dpi_scale = effectiveDpiScale;
+    window.resize = syncCanvasSize;
+    window.mouse_relative_position = function (clientX, clientY) {
+      const rect = canvas.getBoundingClientRect();
+      const scaleX = rect.width > 0 ? canvas.width / rect.width : effectiveDpiScale();
+      const scaleY = rect.height > 0 ? canvas.height / rect.height : effectiveDpiScale();
+      return {
+        x: (clientX - rect.left) * scaleX,
+        y: (clientY - rect.top) * scaleY,
+      };
+    };
             const bytes = new TextEncoder().encode(text);
             const n = Math.min(bytes.length, max_len);
             new Uint8Array(wasm_memory.buffer, ptr, n).set(bytes.subarray(0, n));
@@ -171,6 +269,23 @@
     });
 
     load("./target/wasm32-unknown-unknown/release/mahjatro.wasm");
+
+    function triggerSafeResize() {
+      if (typeof wasm_exports !== "undefined" && wasm_exports && wasm_exports.resize) {
+        syncCanvasSize(canvas, wasm_exports.resize);
+      }
+    }
+    window.addEventListener("orientationchange", () => {
+      triggerSafeResize();
+      setTimeout(triggerSafeResize, 120);
+      setTimeout(triggerSafeResize, 350);
+    });
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener("resize", triggerSafeResize);
+    }
+    if (typeof ResizeObserver !== "undefined") {
+      new ResizeObserver(triggerSafeResize).observe(canvas);
+    }
 
     if ("serviceWorker" in navigator) {
       let waitingWorker = null;

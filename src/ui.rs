@@ -2702,7 +2702,9 @@ impl ShopItem {
             Color::from_rgba(30, 48, 40, 245)
         };
         draw_rectangle(rect.x, rect.y, rect.w, rect.h, bg);
-        draw_rectangle(rect.x, rect.y, rect.w, 11.0, accent);
+        let tight = rect.w < 135.0 || rect.h < 175.0;
+        let compact = rect.w < 195.0 || rect.h < 225.0;
+        draw_rectangle(rect.x, rect.y, rect.w, if tight { 7.0 } else { 11.0 }, accent);
 
         let border = if self.sold {
             Color::from_rgba(88, 96, 92, 150)
@@ -2722,8 +2724,6 @@ impl ShopItem {
             border,
         );
 
-        let compact = rect.w < 195.0 || rect.h < 225.0;
-
         // Price badge top-right
         let price_txt = if self.sold {
             "VENDU".to_string()
@@ -2737,23 +2737,26 @@ impl ShopItem {
         } else {
             Color::from_rgba(156, 52, 48, 240)
         };
-        let (pw_b, ph_b, p_fs, p_top) = if compact {
+        let (pw_b, ph_b, p_fs, p_top) = if tight {
+            (44.0, 18.0, 13.0, 9.0)
+        } else if compact {
             (54.0, 22.0, 16.0, 12.0)
         } else {
             (74.0, 32.0, 22.0, 16.0)
         };
-        draw_rectangle(rect.x + rect.w - pw_b - 8.0, rect.y + p_top, pw_b, ph_b, p_bg);
+        let p_right = if tight { 5.0 } else { 8.0 };
+        draw_rectangle(rect.x + rect.w - pw_b - p_right, rect.y + p_top, pw_b, ph_b, p_bg);
         let pd = measure_text(&price_txt, None, p_fs as u16, 1.0);
         draw_text(
             &price_txt,
-            rect.x + rect.w - pw_b * 0.5 - 8.0 - pd.width * 0.5,
+            rect.x + rect.w - pw_b * 0.5 - p_right - pd.width * 0.5,
             rect.y + p_top + ph_b * 0.74,
             p_fs,
             Color::from_rgba(18, 16, 12, 255),
         );
 
-        let pad_x = if compact { 8.0 } else { 14.0 };
-        let max_sub_w = (rect.w - pw_b - pad_x - 16.0).max(24.0);
+        let pad_x = if tight { 6.0 } else if compact { 8.0 } else { 14.0 };
+        let max_sub_w = (rect.w - pw_b - pad_x - p_right - 4.0).max(20.0);
         let mut sub_display = if compact {
             match self.offer {
                 ShopOffer::Talisman(t, lv) => {
@@ -2770,8 +2773,14 @@ impl ShopItem {
         } else {
             subtitle.clone()
         };
-        let mut sub_fs = if compact { 12.0f32 } else { 19.0f32 };
-        while sub_fs > 10.0
+        let mut sub_fs = if tight {
+            11.0f32
+        } else if compact {
+            12.0f32
+        } else {
+            19.0f32
+        };
+        while sub_fs > 9.0
             && measure_text(&sub_display, None, sub_fs as u16, 1.0).width > max_sub_w
         {
             sub_fs -= 1.0;
@@ -2789,24 +2798,49 @@ impl ShopItem {
             Color::from_rgba(205, 212, 198, 230),
         );
 
-        // Wrapped title strictly inside card width
-        let inner_w = (rect.w - pad_x * 2.0).max(60.0);
-        let title_fs = if compact { 16.0 } else { 22.0 };
-        let title_y = if compact { rect.y + 50.0 } else { rect.y + 68.0 };
-        if is_schema_card {
+        // Wrapped title strictly inside card width, auto-sized to avoid overflow
+        let inner_w = (rect.w - pad_x * 2.0).max(48.0);
+        let mut title_fs = if tight {
+            14.0f32
+        } else if compact {
+            16.0f32
+        } else {
+            22.0f32
+        };
+        while title_fs > 11.0 {
+            let lines = wrap_text(&title, inner_w, title_fs);
+            let max_word_w = title
+                .split_whitespace()
+                .map(|w| measure_text(w, None, title_fs as u16, 1.0).width)
+                .fold(0.0f32, f32::max);
+            if lines.len() <= 2 && max_word_w <= inner_w {
+                break;
+            }
+            title_fs -= 1.0;
+        }
+        let title_y = if tight {
+            rect.y + 39.0
+        } else if compact {
+            rect.y + 50.0
+        } else {
+            rect.y + 68.0
+        };
+        let title_line_h = title_fs + if compact { 2.0 } else { 3.0 };
+        let title_col = if self.sold {
+            Color::from_rgba(150, 156, 150, 200)
+        } else {
+            Color::from_rgba(255, 248, 226, 255)
+        };
+        let title_end = if is_schema_card {
             draw_centered_wrapped_text(
                 &title,
                 rect.x + rect.w * 0.5,
                 title_y,
                 inner_w,
                 title_fs,
-                title_fs + 2.0,
-                if self.sold {
-                    Color::from_rgba(150, 156, 150, 200)
-                } else {
-                    Color::from_rgba(255, 248, 226, 255)
-                },
-            );
+                title_line_h,
+                title_col,
+            )
         } else {
             draw_wrapped_text(
                 &title,
@@ -2814,44 +2848,77 @@ impl ShopItem {
                 title_y,
                 inner_w,
                 title_fs,
-                title_fs + 3.0,
-                if self.sold {
-                    Color::from_rgba(150, 156, 150, 200)
-                } else {
-                    Color::from_rgba(255, 248, 226, 255)
-                },
-            );
-        }
+                title_line_h,
+                title_col,
+            )
+        };
+        let title_visual_bottom = title_end - title_line_h + title_fs * 0.25;
+        let cta_reserve = if tight {
+            20.0
+        } else if compact {
+            24.0
+        } else {
+            36.0
+        };
 
         if is_schema_card {
             let cx = rect.x + rect.w * 0.5;
-            let schema_y = rect.y + rect.h * (if compact { 0.34 } else { 0.32 });
-            let schema_h = rect.h * (if compact { 0.36 } else { 0.38 });
-            draw_rectangle(
-                rect.x + pad_x * 0.75,
-                schema_y,
-                rect.w - pad_x * 1.5,
-                schema_h,
-                Color::from_rgba(14, 24, 20, 215),
-            );
+            let foot_reserve = if tight {
+                20.0
+            } else if compact {
+                22.0
+            } else {
+                34.0
+            };
+            let min_schema_y = rect.y
+                + rect.h
+                    * if tight {
+                        0.36
+                    } else if compact {
+                        0.34
+                    } else {
+                        0.32
+                    };
+            let schema_y = (title_visual_bottom + if tight { 4.0 } else { 6.0 }).max(min_schema_y);
+            let max_schema_h = (rect.y + rect.h - cta_reserve - foot_reserve - schema_y).max(30.0);
+            let schema_h = (rect.h
+                * if tight {
+                    0.34
+                } else if compact {
+                    0.36
+                } else {
+                    0.38
+                })
+            .min(max_schema_h)
+            .max(28.0);
+            let box_x = rect.x + pad_x * 0.75;
+            let box_w = rect.w - pad_x * 1.5;
+            draw_rectangle(box_x, schema_y, box_w, schema_h, Color::from_rgba(14, 24, 20, 215));
             draw_rectangle_lines(
-                rect.x + pad_x * 0.75,
+                box_x,
                 schema_y,
-                rect.w - pad_x * 1.5,
+                box_w,
                 schema_h,
                 1.0,
                 Color::from_rgba(120, 152, 136, 95),
             );
 
-            let tw = (rect.w * 0.27).clamp(26.0, 50.0);
-            let th = (tw * 1.28).min(schema_h - 14.0);
-            let tw = th / 1.28;
-            let arrow_len = (rect.w * 0.17).clamp(14.0, 30.0);
-            let gap = (rect.w * 0.04).clamp(4.0, 9.0);
+            let arrow_len = (rect.w * 0.16).clamp(10.0, 30.0);
+            let gap = (rect.w * 0.035).clamp(3.0, 9.0);
+            let max_tw_w = ((box_w - 6.0 - arrow_len - 2.0 * gap) * 0.5).max(16.0);
+            let max_tw_h = ((schema_h - 8.0) / 1.28).max(16.0);
+            let tw = (rect.w * 0.27).clamp(18.0, 50.0).min(max_tw_w).min(max_tw_h);
+            let th = tw * 1.28;
             let left_x = cx - arrow_len * 0.5 - gap - tw;
             let right_x = cx + arrow_len * 0.5 + gap;
             let tile_y = schema_y + (schema_h - th) * 0.5;
-            let pill_fs = if compact { 12.0 } else { 15.0 };
+            let pill_fs = if tight {
+                10.5
+            } else if compact {
+                12.0
+            } else {
+                15.0
+            };
             let arrow_col = Color::from_rgba(255, 214, 88, 255);
             let neg_bg = Color::from_rgba(146, 36, 34, 245);
             let pos_bg = Color::from_rgba(28, 128, 72, 245);
@@ -2888,7 +2955,14 @@ impl ShopItem {
                     draw_schema_arrow(cx, tile_y + th * 0.5, arrow_len, Color::from_rgba(246, 98, 92, 255));
                     draw_rectangle(rr.x, rr.y, rr.w, rr.h, Color::from_rgba(24, 14, 14, 230));
                     draw_rectangle_lines(rr.x, rr.y, rr.w, rr.h, 2.0, Color::from_rgba(214, 72, 68, 220));
-                    draw_schema_pill(rr.x + rr.w * 0.5, rr.y + rr.h * 0.5, "0x", neg_bg, neg_fg, if compact { 14.0 } else { 18.0 });
+                    draw_schema_pill(
+                        rr.x + rr.w * 0.5,
+                        rr.y + rr.h * 0.5,
+                        "0x",
+                        neg_bg,
+                        neg_fg,
+                        if tight { 11.5 } else if compact { 14.0 } else { 18.0 },
+                    );
                 }
                 ShopOffer::UpgradeBagGold => {
                     let lr = Rect::new(left_x, tile_y, tw, th);
@@ -2912,14 +2986,14 @@ impl ShopItem {
                     draw_mini_suit_tile(assets, Suit::Dragon, TileMaterial::Joker, rr);
                 }
                 ShopOffer::SuitBoost { suit, .. } => {
-                    let bw = (tw * 1.18).min((schema_h - 10.0) / 1.28);
+                    let bw = (tw * 1.18).min((schema_h - 8.0) / 1.28);
                     let bh = bw * 1.28;
                     let tr = Rect::new(cx - bw * 0.5, schema_y + (schema_h - bh) * 0.5, bw, bh);
                     draw_mini_suit_tile(assets, suit, TileMaterial::Normal, tr);
                     draw_rectangle_lines(tr.x - 2.0, tr.y - 2.0, tr.w + 4.0, tr.h + 4.0, 2.5, suit.color());
                 }
                 ShopOffer::DigitBoost { digit, .. } => {
-                    let bw = (tw * 1.18).min((schema_h - 10.0) / 1.28);
+                    let bw = (tw * 1.18).min((schema_h - 8.0) / 1.28);
                     let bh = bw * 1.28;
                     let tr = Rect::new(cx - bw * 0.5, schema_y + (schema_h - bh) * 0.5, bw, bh);
                     draw_mini_digit_tile(assets, digit, tr, Color::from_rgba(255, 214, 82, 235), false);
@@ -2928,17 +3002,33 @@ impl ShopItem {
             }
 
             // Bottom stat pills (for boosts) or concise single-line caption (for bag edits)
-            let foot_y = schema_y + schema_h + (rect.h - (schema_y - rect.y + schema_h) - if compact { 24.0 } else { 36.0 }) * 0.5;
+            let foot_y = schema_y + schema_h + ((rect.y + rect.h - cta_reserve) - (schema_y + schema_h)) * 0.5;
             match self.offer {
                 ShopOffer::SuitBoost { add_base, add_mult, .. }
                 | ShopOffer::DigitBoost { add_base, add_mult, .. } => {
-                    let sfs = if compact { 13.0 } else { 17.0 };
+                    let sfs = if tight {
+                        11.0
+                    } else if compact {
+                        13.0
+                    } else {
+                        17.0
+                    };
                     if add_base > 0 && add_mult > 0 {
-                        let sep = rect.w * 0.24;
+                        let sep = rect.w * if tight { 0.25 } else { 0.24 };
+                        let base_lbl = if tight {
+                            format!("+{add_base}B")
+                        } else {
+                            format!("+{add_base} B")
+                        };
+                        let mult_lbl = if tight {
+                            format!("+{add_mult}M")
+                        } else {
+                            format!("+{add_mult} M")
+                        };
                         draw_schema_pill(
                             cx - sep,
                             foot_y,
-                            &format!("+{add_base} B"),
+                            &base_lbl,
                             Color::from_rgba(24, 92, 128, 245),
                             Color::from_rgba(182, 236, 255, 255),
                             sfs,
@@ -2946,7 +3036,7 @@ impl ShopItem {
                         draw_schema_pill(
                             cx + sep,
                             foot_y,
-                            &format!("+{add_mult} M"),
+                            &mult_lbl,
                             Color::from_rgba(148, 56, 42, 245),
                             Color::from_rgba(255, 214, 198, 255),
                             sfs,
@@ -2972,11 +3062,17 @@ impl ShopItem {
                     }
                 }
                 _ => {
-                    let cap_fs = if compact { 14.0 } else { 18.0 };
+                    let cap_fs = if tight {
+                        11.5
+                    } else if compact {
+                        14.0
+                    } else {
+                        18.0
+                    };
                     draw_centered_wrapped_text(
                         &body,
                         cx,
-                        foot_y + 4.0,
+                        foot_y + cap_fs * 0.35,
                         rect.w - pad_x * 2.0,
                         cap_fs,
                         cap_fs + 2.0,
@@ -2985,10 +3081,20 @@ impl ShopItem {
                 }
             }
         } else {
-            let (art_w, art_h, art_y) = if compact {
-                (32.0, 42.0, rect.y + rect.h * 0.34)
+            let art_h = if tight {
+                (rect.h * 0.21).clamp(24.0, 34.0)
+            } else if compact {
+                (rect.h * 0.22).clamp(30.0, 42.0)
             } else {
-                (46.0, 60.0, rect.y + 98.0)
+                60.0
+            };
+            let art_w = (art_h * 0.76).round();
+            let art_y = if tight || compact {
+                (title_visual_bottom + 3.0)
+                    .min(rect.y + rect.h - cta_reserve - art_h - 28.0)
+                    .max(title_visual_bottom + 2.0)
+            } else {
+                (title_visual_bottom + 4.0).max(rect.y + 98.0)
             };
             let art_x = rect.x + (rect.w - art_w) * 0.5;
             match self.offer {
@@ -3040,8 +3146,8 @@ impl ShopItem {
                 _ => {}
             }
 
-            let box_y = rect.y + rect.h * 0.56;
-            let box_h = rect.h * 0.30;
+            let box_y = art_y + art_h + if tight { 3.0 } else { 6.0 };
+            let box_h = (rect.y + rect.h - cta_reserve - box_y).max(24.0);
             draw_rectangle(
                 rect.x + pad_x * 0.75,
                 box_y,
@@ -3050,19 +3156,25 @@ impl ShopItem {
                 Color::from_rgba(16, 26, 22, 205),
             );
             let inner_bw = rect.w - pad_x * 2.0;
-            let mut body_fs = if compact { 13.5f32 } else { 19.0f32 };
-            while body_fs > 10.0 {
+            let mut body_fs = if tight {
+                11.5f32
+            } else if compact {
+                13.5f32
+            } else {
+                19.0f32
+            };
+            while body_fs > 9.0 {
                 let lines = wrap_text(&body, inner_bw, body_fs);
-                let line_h = body_fs + 2.5;
-                if (lines.len() as f32) * line_h <= box_h - 8.0 {
+                let line_h = body_fs + if tight { 1.5 } else { 2.5 };
+                if (lines.len() as f32) * line_h <= box_h - 6.0 {
                     break;
                 }
-                body_fs -= 1.0;
+                body_fs -= 0.5;
             }
-            let line_h = body_fs + 2.5;
+            let line_h = body_fs + if tight { 1.5 } else { 2.5 };
             let lines = wrap_text(&body, inner_bw, body_fs);
             let total_text_h = (lines.len() as f32) * line_h;
-            let start_ty = box_y + ((box_h - total_text_h) * 0.5).max(4.0) + body_fs * 0.85;
+            let start_ty = box_y + ((box_h - total_text_h) * 0.5).max(3.0) + body_fs * 0.85;
             draw_centered_wrapped_text(
                 &body,
                 rect.x + rect.w * 0.5,
@@ -3092,9 +3204,15 @@ impl ShopItem {
         } else {
             Color::from_rgba(168, 238, 192, 245)
         };
-        let mut cta_fs = if compact { 15.0f32 } else { 21.0f32 };
-        while cta_fs > 12.0
-            && measure_text(cta, None, cta_fs as u16, 1.0).width > rect.w - 10.0
+        let mut cta_fs = if tight {
+            13.0f32
+        } else if compact {
+            15.0f32
+        } else {
+            21.0f32
+        };
+        while cta_fs > 10.0
+            && measure_text(cta, None, cta_fs as u16, 1.0).width > rect.w - 8.0
         {
             cta_fs -= 1.0;
         }
@@ -3102,7 +3220,7 @@ impl ShopItem {
         draw_text(
             cta,
             rect.x + (rect.w - dims.width) * 0.5,
-            rect.y + rect.h - if compact { 8.0 } else { 15.0 },
+            rect.y + rect.h - if tight { 6.0 } else if compact { 8.0 } else { 15.0 },
             cta_fs,
             cta_col,
         );

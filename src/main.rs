@@ -2547,16 +2547,26 @@ fn draw_shop_spells_tray(
     let mut tooltip = None;
     let mut sold_any = false;
     let max_slots = ascension.max_spell_slots();
+    let sp_cap_fs = if tile_w < 46.0 { 12.0 } else { 15.0 };
+    let sp_cap_y = start_y - if tile_w < 46.0 { 5.0 } else { 6.0 };
+    let sp_cap_txt = if tile_w < 36.0 {
+        format!("Sorts {}/{max_slots}", ascension.spells.len())
+    } else {
+        format!("Sorts ({}/{max_slots})", ascension.spells.len())
+    };
     draw_text(
-        &format!("Sorts ({}/{max_slots})", ascension.spells.len()),
+        &sp_cap_txt,
         start_x,
-        start_y - 6.0,
-        15.0,
+        sp_cap_y,
+        sp_cap_fs,
         Color::from_rgba(196, 214, 255, 238),
     );
     let mp = Vec2::from(mouse_position());
     let left_pressed = is_mouse_button_pressed(MouseButton::Left);
     let mut sell_idx: Option<usize> = None;
+    let sell_h = if tile_w < 38.0 { 20.0 } else { 22.0 };
+    let sell_fs = if tile_w < 38.0 { 13.0 } else { 15.0 };
+    let sell_ty = if tile_w < 38.0 { 14.0 } else { 16.0 };
 
     for slot in 0..max_slots {
         let x = start_x + slot as f32 * (tile_w + gap);
@@ -2584,7 +2594,7 @@ fn draw_shop_spells_tray(
                 ));
             }
             let s_val = sp.sell_value();
-            let sb = Rect::new(x, start_y + tile_h + 4.0, tile_w, 22.0);
+            let sb = Rect::new(x, start_y + tile_h + 4.0, tile_w, sell_h);
             let shov = interactive && sb.contains(mp);
             draw_rectangle(
                 sb.x,
@@ -2599,8 +2609,8 @@ fn draw_shop_spells_tray(
             );
             draw_rectangle_lines(sb.x, sb.y, sb.w, sb.h, 1.0, Color::from_rgba(255, 206, 128, 220));
             let sl = format!("+{s_val}P");
-            let sd = measure_text(&sl, None, 15, 1.0);
-            draw_text(&sl, sb.x + (sb.w - sd.width) * 0.5, sb.y + 16.0, 15.0, WHITE);
+            let sd = measure_text(&sl, None, sell_fs as u16, 1.0);
+            draw_text(&sl, sb.x + (sb.w - sd.width) * 0.5, sb.y + sell_ty, sell_fs, WHITE);
             if shov && left_pressed {
                 sell_idx = Some(slot);
             }
@@ -2759,6 +2769,10 @@ fn draw_power_tray(
     }
 
     // 4 Talisman slots
+    let sell_h = if tile_w < 38.0 { 20.0 } else { 24.0 };
+    let sell_fs = if tile_w < 38.0 { 13.0 } else { 16.0 };
+    let sell_ty = if tile_w < 38.0 { 14.0 } else { 17.0 };
+    let empty_fs = if tile_w < 38.0 { 15.0 } else { 19.0 };
     let mut sell_talisman_idx: Option<usize> = None;
     let mut tal_rects = [Rect::default(); 4];
     for slot in 0..4 {
@@ -2813,7 +2827,7 @@ fn draw_power_tray(
             }
             if allow_sell {
                 let s_val = tal.sell_value(lvl);
-                let sb = Rect::new(x, start_y + tile_h + 4.0, tile_w, 24.0);
+                let sb = Rect::new(x, start_y + tile_h + 4.0, tile_w, sell_h);
                 let shov = interactive && sb.contains(mp);
                 draw_rectangle(
                     sb.x,
@@ -2828,8 +2842,8 @@ fn draw_power_tray(
                 );
                 draw_rectangle_lines(sb.x, sb.y, sb.w, sb.h, 1.0, Color::from_rgba(255, 206, 128, 220));
                 let sl = format!("+{s_val}P");
-                let sd = measure_text(&sl, None, 16, 1.0);
-                draw_text(&sl, sb.x + (sb.w - sd.width) * 0.5, sb.y + 17.0, 16.0, WHITE);
+                let sd = measure_text(&sl, None, sell_fs as u16, 1.0);
+                draw_text(&sl, sb.x + (sb.w - sd.width) * 0.5, sb.y + sell_ty, sell_fs, WHITE);
                 if shov && left_pressed {
                     sell_talisman_idx = Some(slot);
                 }
@@ -2844,11 +2858,13 @@ fn draw_power_tray(
                 1.5,
                 Color::from_rgba(88, 114, 98, 175),
             );
+            let el = format!("{}", slot + 1);
+            let ed = measure_text(&el, None, empty_fs as u16, 1.0);
             draw_text(
-                &format!("{}", slot + 1),
-                x + tile_w * 0.5 - 5.0,
-                start_y + tile_h * 0.5 + 6.0,
-                19.0,
+                &el,
+                x + (tile_w - ed.width) * 0.5,
+                start_y + tile_h * 0.5 + empty_fs * 0.34,
+                empty_fs,
                 Color::from_rgba(108, 134, 118, 175),
             );
         }
@@ -2913,7 +2929,7 @@ fn draw_power_tray(
             }
             if allow_sell {
                 let s_val = seal.sell_value();
-                let sb = Rect::new(x, start_y + tile_h + 4.0, tile_w, 24.0);
+                let sb = Rect::new(x, start_y + tile_h + 4.0, tile_w, sell_h);
                 let shov = interactive && sb.contains(mp);
                 draw_rectangle(
                     sb.x,
@@ -2928,8 +2944,8 @@ fn draw_power_tray(
                 );
                 draw_rectangle_lines(sb.x, sb.y, sb.w, sb.h, 1.0, Color::from_rgba(255, 206, 128, 220));
                 let sl = format!("+{s_val}P");
-                let sd = measure_text(&sl, None, 16, 1.0);
-                draw_text(&sl, sb.x + (sb.w - sd.width) * 0.5, sb.y + 17.0, 16.0, WHITE);
+                let sd = measure_text(&sl, None, sell_fs as u16, 1.0);
+                draw_text(&sl, sb.x + (sb.w - sd.width) * 0.5, sb.y + sell_ty, sell_fs, WHITE);
                 if shov && left_pressed {
                     sell_seal_idx = Some(slot);
                 }
@@ -2944,11 +2960,12 @@ fn draw_power_tray(
                 1.5,
                 Color::from_rgba(148, 108, 158, 175),
             );
+            let sd = measure_text("S", None, empty_fs as u16, 1.0);
             draw_text(
                 "S",
-                x + tile_w * 0.5 - 6.0,
-                start_y + tile_h * 0.5 + 6.0,
-                19.0,
+                x + (tile_w - sd.width) * 0.5,
+                start_y + tile_h * 0.5 + empty_fs * 0.34,
+                empty_fs,
                 Color::from_rgba(168, 134, 178, 175),
             );
         }
@@ -3278,7 +3295,7 @@ impl LayoutProfile {
     }
 }
 
-const APP_VERSION: &str = "v19";
+const APP_VERSION: &str = "v20";
 
 /// Draws a subtle version watermark along the bottom edge of every screen.
 fn draw_version_watermark(sw: f32, sh: f32, state: GameState, layout: LayoutProfile) {
@@ -3291,7 +3308,7 @@ fn draw_version_watermark(sw: f32, sh: f32, state: GameState, layout: LayoutProf
     let dims = measure_text(&label, None, fs as u16, 1.0);
     let (x, y) = match state {
         GameState::Classic => {
-            if layout.portrait || sw < 680.0 {
+            if layout.portrait {
                 (sw - dims.width - 10.0, sh - 102.0 - 6.0)
             } else if layout.phone_mode || sw < 980.0 || sh < 480.0 {
                 (sw - dims.width - 10.0, sh - 48.0 - 6.0)
@@ -3300,7 +3317,7 @@ fn draw_version_watermark(sw: f32, sh: f32, state: GameState, layout: LayoutProf
             }
         }
         GameState::Ascension => {
-            if layout.portrait || sw < 680.0 {
+            if layout.portrait {
                 (sw - dims.width - 10.0, sh - 90.0 - 68.0 - 6.0)
             } else if layout.phone_mode || sw < 1040.0 || sh < 520.0 {
                 (sw - 98.0 - dims.width - 8.0, sh - 48.0 - 6.0)
@@ -3432,8 +3449,9 @@ async fn main() {
         if modal == ActiveModal::None && !recap_active && matches!(state, GameState::Classic | GameState::Ascension) {
             let active_touches = touches();
             if active_touches.len() >= 2 {
-                let p0 = active_touches[0].position;
-                let p1 = active_touches[1].position;
+                let dpi = screen_dpi_scale().max(1.0);
+                let p0 = active_touches[0].position / dpi;
+                let p1 = active_touches[1].position / dpi;
                 let dist = p0.distance(p1).max(1.0);
                 let mid = (p0 + p1) * 0.5;
                 if let (Some(prev_d), Some(prev_m)) = (pinch_prev_dist, pinch_prev_mid) {
@@ -3615,7 +3633,7 @@ async fn main() {
         match state {
             GameState::Menu => {
                 let (mx, my) = mouse_position();
-                let stacked = layout.portrait || sw < 740.0;
+                let stacked = layout.portrait || (sw < 740.0 && sh >= sw * 0.85);
                 let compact_land = !stacked && sh < 480.0;
 
                 let hero_y = if stacked {
@@ -3657,9 +3675,9 @@ async fn main() {
                 // Mode Cards: stacked vertically on portrait/narrow, side-by-side otherwise
                 let (c1, c2, card_y_end) = if stacked {
                     let card_w = (sw - 36.0).clamp(260.0, 500.0);
-                    let avail_h = (sh - (hero_y + 58.0) - 182.0).max(320.0);
+                    let avail_h = (sh - (hero_y + 58.0) - 182.0).max(160.0);
                     let card_gap = 16.0;
-                    let card_h = ((avail_h - card_gap) * 0.5).clamp(164.0, 235.0);
+                    let card_h = ((avail_h - card_gap) * 0.5).clamp(115.0, 235.0);
                     let cx = (sw - card_w) * 0.5;
                     let cy1 = hero_y + 58.0;
                     let cy2 = cy1 + card_h + card_gap;
@@ -3790,7 +3808,9 @@ async fn main() {
                 } else {
                     let total_cw = c2.x + c2.w - c1.x;
                     let g = 12.0;
-                    let w = ((total_cw - g * 3.0) / 4.0).clamp(138.0, 220.0);
+                    let w = ((total_cw - g * 3.0) / 4.0)
+                        .clamp(96.0, 220.0)
+                        .min(((sw - 24.0 - g * 3.0) / 4.0).max(64.0));
                     let h = if compact_land { 42.0 } else { 50.0 };
                     let total_uw = w * 4.0 + g * 3.0;
                     let x0 = (sw - total_uw) * 0.5;
@@ -3865,7 +3885,7 @@ async fn main() {
 
             GameState::ClassicSelect => {
                 let compact_cs = layout.phone_mode || sw < 920.0 || sh < 480.0;
-                let portrait_cs = layout.portrait || sw < 680.0;
+                let portrait_cs = layout.portrait;
                 let margin_x = if compact_cs { 14.0 } else { 48.0 };
                 let top_h = if portrait_cs { 72.0 } else if compact_cs { 56.0 } else { 74.0 };
                 draw_top_bar_bg(sw, top_h);
@@ -3932,7 +3952,7 @@ async fn main() {
                 let tab_h = if compact_cs { 40.0 } else { 56.0 };
                 let tab_gap = if compact_cs { 8.0 } else { 16.0 };
                 let tab_w = (sw - margin_x * 2.0 - tab_gap * 2.0) / 3.0;
-                let tabs_info = if portrait_cs {
+                let tabs_info = if portrait_cs || sw < 760.0 {
                     [
                         (ClassicSelectTab::Journey, "1. Parcours", Color::from_rgba(44, 134, 82, 255)),
                         (ClassicSelectTab::Daily, "2. Jour", Color::from_rgba(122, 66, 158, 255)),
@@ -4460,7 +4480,7 @@ async fn main() {
 
             GameState::AscensionSelect => {
                 let compact_as = layout.phone_mode || sw < 920.0 || sh < 500.0;
-                let portrait_as = layout.portrait || sw < 700.0;
+                let portrait_as = layout.portrait;
                 let top_h = if portrait_as { 66.0 } else if compact_as { 54.0 } else { 84.0 };
                 draw_top_bar_bg(sw, top_h);
                 draw_text(
@@ -4508,9 +4528,9 @@ async fn main() {
                 let margin_x = if compact_as { 14.0 } else { 48.0 };
                 let gap_x = if compact_as { 10.0 } else { 18.0 };
                 let gap_y = if compact_as { 10.0 } else { 16.0 };
-                let card_w = ((sw - margin_x * 2.0 - gap_x * (cols - 1) as f32) / cols as f32).clamp(150.0, 380.0);
+                let card_w = ((sw - margin_x * 2.0 - gap_x * (cols - 1) as f32) / cols as f32).clamp(100.0, 380.0);
                 let footer_h = if compact_as { 64.0 } else { 98.0 };
-                let card_h = ((sh - top_h - footer_h - gap_y * (rows - 1) as f32) / rows as f32).clamp(100.0, 232.0);
+                let card_h = ((sh - top_h - footer_h - gap_y * (rows - 1) as f32) / rows as f32).clamp(78.0, 232.0);
                 let total_w = card_w * cols as f32 + gap_x * (cols - 1) as f32;
                 let start_x = (sw - total_w) * 0.5;
                 let start_y = top_h + if compact_as { 8.0 } else { 22.0 };
@@ -4684,7 +4704,7 @@ async fn main() {
 
             GameState::Classic => {
                 let compact_cl = layout.phone_mode || sw < 980.0 || sh < 480.0;
-                let portrait_cl = layout.portrait || sw < 680.0;
+                let portrait_cl = layout.portrait;
                 let top_h = if portrait_cl { 94.0 } else if compact_cl { 48.0 } else { 62.0 };
                 let bottom_h = if portrait_cl { 102.0 } else if compact_cl { 48.0 } else { 78.0 };
                 draw_top_bar_bg(sw, top_h);
@@ -4738,19 +4758,40 @@ async fn main() {
                     draw_text(&info, 12.0, 74.0, 16.0, Color::from_rgba(232, 240, 232, 248));
                     draw_zoom_controls(sw - 150.0, 50.0, &mut view_zoom, &mut view_pan, !input_blocked);
                 } else if compact_cl {
+                    let w_btn = if sw < 680.0 { 48.0 } else { 58.0 };
+                    let w_set = if sw < 680.0 { 52.0 } else { 66.0 };
+                    let bgap = 4.0;
+                    let x_set = sw - 8.0 - w_set;
+                    let x_info = x_set - bgap - w_btn;
+                    let x_coll = x_info - bgap - w_btn;
+                    let show_zoom = sw >= 640.0;
+                    let right_edge = if show_zoom { x_coll - 148.0 } else { x_coll - 8.0 };
                     let short_title = classic_title.replace("Parcours ", "");
-                    draw_text(&short_title, 12.0, 30.0, 17.0, Color::from_rgba(255, 218, 104, 255));
-                    let tw = measure_text(&short_title, None, 17, 1.0).width;
+                    let mut title_fs = 17.0f32;
+                    while title_fs > 12.0 && 12.0 + measure_text(&short_title, None, title_fs as u16, 1.0).width > right_edge - 80.0 {
+                        title_fs -= 1.0;
+                    }
+                    draw_text(&short_title, 12.0, 30.0, title_fs, Color::from_rgba(255, 218, 104, 255));
+                    let tw = measure_text(&short_title, None, title_fs as u16, 1.0).width;
                     let info = format!(
                         "T:{rem} P:{avail} M:{classic_shuffles_left}/2 {}",
                         format_duration(classic_elapsed_secs.floor() as u32)
                     );
-                    let info_x = (12.0 + tw + 16.0).min(sw - 535.0);
-                    draw_text(&info, info_x, 30.0, 15.0, Color::from_rgba(232, 240, 232, 248));
-                    draw_zoom_controls(sw - 348.0, 7.0, &mut view_zoom, &mut view_pan, !input_blocked);
-                    let b_coll = Button::new(Rect::new(sw - 200.0, 7.0, 58.0, 34.0), "Cod.", Color::from_rgba(108, 62, 128, 255));
-                    let b_info = Button::new(Rect::new(sw - 138.0, 7.0, 58.0, 34.0), "Fam.", Color::from_rgba(42, 86, 108, 255));
-                    let b_set = Button::new(Rect::new(sw - 76.0, 7.0, 66.0, 34.0), "Param.", Color::from_rgba(88, 78, 54, 255));
+                    let info_x = 12.0 + tw + 12.0;
+                    let max_info_w = (right_edge - info_x - 6.0).max(40.0);
+                    let mut info_fs = 15.0f32;
+                    while info_fs > 11.0 && measure_text(&info, None, info_fs as u16, 1.0).width > max_info_w {
+                        info_fs -= 1.0;
+                    }
+                    if max_info_w >= 64.0 {
+                        draw_text(&info, info_x, 30.0, info_fs, Color::from_rgba(232, 240, 232, 248));
+                    }
+                    if show_zoom {
+                        draw_zoom_controls(x_coll - 144.0, 7.0, &mut view_zoom, &mut view_pan, !input_blocked);
+                    }
+                    let b_coll = Button::new(Rect::new(x_coll, 7.0, w_btn, 34.0), "Cod.", Color::from_rgba(108, 62, 128, 255));
+                    let b_info = Button::new(Rect::new(x_info, 7.0, w_btn, 34.0), "Fam.", Color::from_rgba(42, 86, 108, 255));
+                    let b_set = Button::new(Rect::new(x_set, 7.0, w_set, 34.0), if sw < 680.0 { "Par." } else { "Param." }, Color::from_rgba(88, 78, 54, 255));
                     if b_coll.draw_and_check() && !input_blocked {
                         sounds.play_ui_click();
                         selected_collection_item = None;
@@ -5036,7 +5077,7 @@ async fn main() {
                 } else {
                     let gap = if compact_cl { 8.0 } else { 12.0 };
                     let btn_w = ((sw - if compact_cl { 24.0 } else { 60.0 } - gap * 5.0) / 6.0)
-                        .clamp(82.0, 185.0);
+                        .clamp(62.0, 185.0);
                     let total_bw = btn_w * 6.0 + gap * 5.0;
                     let start_x = (sw - total_bw) * 0.5;
                     let bh = if compact_cl { 34.0 } else { 52.0 };
@@ -5310,7 +5351,7 @@ async fn main() {
 
             GameState::Ascension => {
                 let compact_asc = layout.phone_mode || sw < 1040.0 || sh < 520.0;
-                let portrait_asc = layout.portrait || sw < 680.0;
+                let portrait_asc = layout.portrait;
                 let top_h = if portrait_asc { 164.0 } else if compact_asc { 76.0 } else { 118.0 };
                 let show_boss_side = ascension.boss.is_some() && sw >= 1060.0 && !compact_asc;
                 let boss_strip_h = if ascension.boss.is_some() && !show_boss_side {
@@ -5410,7 +5451,14 @@ async fn main() {
 
                 if portrait_asc {
                     // Row 1: Round + Coins + Compact nav buttons
-                    draw_text(&round_lbl, 12.0, 24.0, 19.0, round_col);
+                    let b_coll = Button::new(Rect::new(sw - 178.0, 8.0, 52.0, 30.0), "Cod.", Color::from_rgba(108, 62, 128, 255));
+                    let b_info = Button::new(Rect::new(sw - 122.0, 8.0, 52.0, 30.0), "Fam.", Color::from_rgba(42, 86, 108, 255));
+                    let b_set = Button::new(Rect::new(sw - 66.0, 8.0, 56.0, 30.0), "Param.", Color::from_rgba(88, 78, 54, 255));
+                    let mut r_fs = 19.0f32;
+                    while r_fs > 12.0 && measure_text(&round_lbl, None, r_fs as u16, 1.0).width > sw - 196.0 {
+                        r_fs -= 1.0;
+                    }
+                    draw_text(&round_lbl, 12.0, 24.0, r_fs, round_col);
                     draw_text(
                         &format!("{} P", ascension.coins),
                         12.0,
@@ -5418,9 +5466,6 @@ async fn main() {
                         18.0,
                         Color::from_rgba(255, 214, 78, 255),
                     );
-                    let b_coll = Button::new(Rect::new(sw - 178.0, 8.0, 52.0, 30.0), "Cod.", Color::from_rgba(108, 62, 128, 255));
-                    let b_info = Button::new(Rect::new(sw - 122.0, 8.0, 52.0, 30.0), "Fam.", Color::from_rgba(42, 86, 108, 255));
-                    let b_set = Button::new(Rect::new(sw - 66.0, 8.0, 56.0, 30.0), "Param.", Color::from_rgba(88, 78, 54, 255));
                     if b_coll.draw_and_check() && !input_blocked {
                         sounds.play_ui_click();
                         selected_collection_item = None;
@@ -5435,7 +5480,8 @@ async fn main() {
                         sounds.play_ui_click();
                         modal = ActiveModal::Settings;
                     }
-                    draw_text(&rem_display, sw - 110.0, 50.0, 15.0, Color::from_rgba(220, 234, 224, 245));
+                    let rd = measure_text(&rem_display, None, 15, 1.0);
+                    draw_text(&rem_display, sw - rd.width - 12.0, 50.0, 15.0, Color::from_rgba(220, 234, 224, 245));
 
                     // Row 2: Score / Bar / Formula / Combo
                     draw_text(&score_str, 12.0 + score_jitter, 68.0, if is_big { 22.0 } else { 19.0 }, score_col);
@@ -5464,9 +5510,9 @@ async fn main() {
                     draw_rectangle_lines(12.0, 74.0, bar_w, 12.0, 1.5, Color::from_rgba(180, 168, 130, 220));
 
                     // Row 3: Centered compact Power Tray (4 Talismans + 2 Seals)
-                    let p_tw = 42.0;
-                    let p_th = 50.0;
-                    let p_gap = 5.0;
+                    let p_gap = 4.0;
+                    let p_tw = ((sw - 28.0 - 5.0 * p_gap - 14.0) / 6.0).clamp(30.0, 44.0);
+                    let p_th = (p_tw * 1.18).clamp(36.0, 52.0);
                     let p_total = 6.0 * p_tw + 5.0 * p_gap + 14.0;
                     let p_x = ((sw - p_total) * 0.5).max(8.0);
                     let (tray_tip, _) = draw_power_tray(
@@ -5489,14 +5535,31 @@ async fn main() {
                         pending_tooltip = tray_tip;
                     }
                 } else if compact_asc {
-                    // Compact Landscape (phone ~844x390)
-                    draw_text(&round_lbl, 10.0, 21.0, 17.0, round_col);
-                    draw_text(&score_str, 10.0 + score_jitter, 42.0, if is_big { 19.0 } else { 16.0 }, score_col);
+                    // Compact Landscape (dynamic spacing so zoomed/narrow landscape never overlaps)
+                    let rb_w = if sw < 760.0 { 48.0 } else { 56.0 };
+                    let rb_g = 4.0;
+                    let right_x0 = sw - (rb_w * 3.0 + rb_g * 2.0 + 8.0);
+                    let left_w = (sw * 0.165).clamp(112.0, 140.0);
+                    let bar_x = left_w + 8.0;
+                    let bar_w = (sw * 0.175).clamp(108.0, 148.0);
+
+                    let mut r_fs = 17.0f32;
+                    while r_fs > 12.0 && measure_text(&round_lbl, None, r_fs as u16, 1.0).width > left_w - 6.0 {
+                        r_fs -= 1.0;
+                    }
+                    draw_text(&round_lbl, 10.0, 21.0, r_fs, round_col);
+                    let mut s_fs = if is_big { 19.0f32 } else { 16.0f32 };
+                    while s_fs > 11.0 && measure_text(&score_str, None, s_fs as u16, 1.0).width > left_w - 6.0 {
+                        s_fs -= 1.0;
+                    }
+                    draw_text(&score_str, 10.0 + score_jitter, 42.0, s_fs, score_col);
                     draw_text(&format!("{} P", ascension.coins), 10.0, 64.0, 16.0, Color::from_rgba(255, 214, 78, 255));
 
-                    let bar_x = 148.0;
-                    let bar_w = 148.0;
-                    draw_text(&ascension.last_formula, bar_x, 20.0, 14.0 + ascension.formula_pop * 3.0, Color::from_rgba(255, 228, 128, 255));
+                    let mut f_fs = 14.0f32 + ascension.formula_pop * 3.0;
+                    while f_fs > 10.0 && measure_text(&ascension.last_formula, None, f_fs as u16, 1.0).width > bar_w {
+                        f_fs -= 1.0;
+                    }
+                    draw_text(&ascension.last_formula, bar_x, 20.0, f_fs, Color::from_rgba(255, 228, 128, 255));
                     draw_rectangle(bar_x, 26.0, bar_w, 12.0, Color::from_rgba(28, 42, 36, 255));
                     draw_rectangle(
                         bar_x + 2.0,
@@ -5510,28 +5573,37 @@ async fn main() {
                         &format!("x{} ({})", ascension.combo_mult, combo_suit),
                         bar_x,
                         56.0,
-                        14.0,
+                        13.0,
                         Color::new(combo_col.r.max(0.5), combo_col.g.max(0.5), combo_col.b.max(0.5), 1.0),
                     );
                     if ascension.uses_speed_timer() {
+                        let st = format!("{:.1}s", ascension.speed_timer);
+                        let sd = measure_text(&st, None, 13, 1.0);
                         draw_text(
-                            &format!("{:.1}s", ascension.speed_timer),
-                            bar_x + 112.0,
+                            &st,
+                            bar_x + bar_w - sd.width,
                             56.0,
-                            14.0,
+                            13.0,
                             Color::from_rgba(136, 236, 230, 245),
                         );
                     }
 
+                    let tray_x0 = bar_x + bar_w + 10.0;
+                    let tray_avail = (right_x0 - 8.0 - tray_x0).max(150.0);
+                    let tray_gap = 3.0;
+                    let tray_tw = ((tray_avail - 14.0 - 5.0 * tray_gap) / 6.0).clamp(24.0, 38.0);
+                    let tray_th = (tray_tw * 1.24).min(46.0);
+                    let tray_exact_w = 6.0 * tray_tw + 5.0 * tray_gap + 14.0;
+                    let tray_x = tray_x0 + ((tray_avail - tray_exact_w) * 0.5).max(0.0);
                     let (tray_tip, _) = draw_power_tray(
                         &assets,
                         &mut ascension,
                         &sounds,
-                        310.0,
+                        tray_x,
                         21.0,
-                        36.0,
-                        46.0,
-                        4.0,
+                        tray_tw,
+                        tray_th,
+                        tray_gap,
                         !input_blocked,
                         false,
                         silenced_count,
@@ -5543,9 +5615,9 @@ async fn main() {
                         pending_tooltip = tray_tip;
                     }
 
-                    let b_coll = Button::new(Rect::new(sw - 190.0, 8.0, 56.0, 30.0), "Cod.", Color::from_rgba(108, 62, 128, 255));
-                    let b_info = Button::new(Rect::new(sw - 130.0, 8.0, 56.0, 30.0), "Fam.", Color::from_rgba(42, 86, 108, 255));
-                    let b_set = Button::new(Rect::new(sw - 70.0, 8.0, 60.0, 30.0), "Param.", Color::from_rgba(88, 78, 54, 255));
+                    let b_coll = Button::new(Rect::new(right_x0, 8.0, rb_w, 30.0), "Cod.", Color::from_rgba(108, 62, 128, 255));
+                    let b_info = Button::new(Rect::new(right_x0 + rb_w + rb_g, 8.0, rb_w, 30.0), "Fam.", Color::from_rgba(42, 86, 108, 255));
+                    let b_set = Button::new(Rect::new(right_x0 + (rb_w + rb_g) * 2.0, 8.0, rb_w, 30.0), if sw < 760.0 { "Par." } else { "Param." }, Color::from_rgba(88, 78, 54, 255));
                     if b_coll.draw_and_check() && !input_blocked {
                         sounds.play_ui_click();
                         selected_collection_item = None;
@@ -5560,7 +5632,8 @@ async fn main() {
                         sounds.play_ui_click();
                         modal = ActiveModal::Settings;
                     }
-                    draw_text(&rem_display, sw - 168.0, 60.0, 16.0, Color::from_rgba(220, 234, 224, 245));
+                    let rd = measure_text(&rem_display, None, 15, 1.0);
+                    draw_text(&rem_display, sw - rd.width - 10.0, 60.0, 15.0, Color::from_rgba(220, 234, 224, 245));
                 } else {
                     // Desktop full HUD
                     draw_text(&round_lbl, 18.0, 29.0, 24.0, round_col);
@@ -6685,7 +6758,7 @@ async fn main() {
                     let gap = 8.0;
                     let left_x = 158.0;
                     let avail = sw - left_x - 10.0;
-                    let w = ((avail - gap * 3.0) / 4.0).clamp(80.0, 175.0);
+                    let w = ((avail - gap * 3.0) / 4.0).clamp(62.0, 175.0);
                     [
                         Rect::new(left_x, y0, w, 34.0),
                         Rect::new(left_x + w + gap, y0, w, 34.0),
@@ -6956,18 +7029,9 @@ async fn main() {
 
             GameState::Shop => {
                 let compact_sh = layout.phone_mode || sw < 1040.0 || sh < 520.0;
-                let portrait_sh = layout.portrait || sw < 680.0;
-                let top_h = if portrait_sh { 92.0 } else if compact_sh { 54.0 } else { 80.0 };
+                let portrait_sh = layout.portrait;
+                let top_h = if portrait_sh { 84.0 } else if compact_sh { 48.0 } else { 80.0 };
                 draw_top_bar_bg(sw, top_h);
-
-                let title = format!("Boutique - {} P", ascension.coins);
-                draw_text(
-                    &title,
-                    if compact_sh { 12.0 } else { 22.0 },
-                    if portrait_sh { 30.0 } else if compact_sh { 34.0 } else { 50.0 },
-                    if compact_sh { 22.0 } else { 30.0 },
-                    Color::from_rgba(255, 214, 92, 255),
-                );
 
                 let slot_info = format!(
                     "Tal: {}/4 | Sc: {}/2 | Srt: {}/{}",
@@ -6978,11 +7042,132 @@ async fn main() {
                 );
 
                 if portrait_sh {
-                    draw_text(&slot_info, 12.0, 72.0, 16.0, Color::from_rgba(220, 236, 224, 248));
-                    let b_coll = Button::new(Rect::new(sw - 228.0, 10.0, 50.0, 32.0), "Cod.", Color::from_rgba(108, 62, 128, 255));
-                    let b_info = Button::new(Rect::new(sw - 172.0, 10.0, 48.0, 32.0), "Fam.", Color::from_rgba(42, 86, 108, 255));
-                    let b_set = Button::new(Rect::new(sw - 118.0, 10.0, 54.0, 32.0), "Par.", Color::from_rgba(88, 78, 54, 255));
-                    let b_menu = Button::new(Rect::new(sw - 58.0, 10.0, 48.0, 32.0), "Menu", Color::from_rgba(104, 52, 52, 255));
+                    // Row 1: Boutique title + 4 compact right-aligned nav buttons (never colliding with coins!)
+                    let bgap = 4.0;
+                    let bw = ((sw - 114.0 - bgap * 3.0) / 4.0).clamp(40.0, 56.0);
+                    let bh = 30.0;
+                    let x_m = sw - 8.0 - bw;
+                    let x_s = x_m - bgap - bw;
+                    let x_i = x_s - bgap - bw;
+                    let x_c = x_i - bgap - bw;
+                    let mut title_fs = 20.0f32;
+                    while title_fs > 15.0
+                        && measure_text("Boutique", None, title_fs as u16, 1.0).width > x_c - 16.0
+                    {
+                        title_fs -= 1.0;
+                    }
+                    draw_text(
+                        "Boutique",
+                        10.0,
+                        30.0,
+                        title_fs,
+                        Color::from_rgba(255, 214, 92, 255),
+                    );
+                    let b_coll = Button::new(Rect::new(x_c, 8.0, bw, bh), "Cod.", Color::from_rgba(108, 62, 128, 255));
+                    let b_info = Button::new(Rect::new(x_i, 8.0, bw, bh), "Fam.", Color::from_rgba(42, 86, 108, 255));
+                    let b_set = Button::new(Rect::new(x_s, 8.0, bw, bh), "Par.", Color::from_rgba(88, 78, 54, 255));
+                    let b_menu = Button::new(Rect::new(x_m, 8.0, bw, bh), "Menu", Color::from_rgba(104, 52, 52, 255));
+                    if b_coll.draw_and_check() && !input_blocked {
+                        sounds.play_ui_click();
+                        selected_collection_item = None;
+                        modal = ActiveModal::Collection;
+                    }
+                    if b_info.draw_and_check() && !input_blocked {
+                        sounds.play_ui_click();
+                        selected_info_suit = None;
+                        modal = ActiveModal::Info;
+                    }
+                    if b_set.draw_and_check() && !input_blocked {
+                        sounds.play_ui_click();
+                        modal = ActiveModal::Settings;
+                    }
+                    if b_menu.draw_and_check() && !input_blocked {
+                        sounds.play_ui_click();
+                        if !pending_unlock_recap.is_empty() {
+                            recap_active = true;
+                            recap_index = 0;
+                            recap_anim_t = 0.0;
+                            recap_grace = 0.35;
+                            recap_after_exit = Some(GameState::Menu);
+                        } else {
+                            state = GameState::Menu;
+                        }
+                    }
+
+                    // Row 2: Prominent golden Coins badge + auto-fitted slot summary
+                    let coin_txt = format!("{} P", ascension.coins);
+                    let coin_fs = 18.0f32;
+                    let cd = measure_text(&coin_txt, None, coin_fs as u16, 1.0);
+                    let coin_w = cd.width + 32.0;
+                    draw_rectangle(10.0, 46.0, coin_w, 28.0, Color::from_rgba(222, 168, 28, 250));
+                    draw_rectangle_lines(10.0, 46.0, coin_w, 28.0, 1.8, Color::from_rgba(255, 232, 138, 255));
+                    draw_circle(22.0, 60.0, 7.0, Color::from_rgba(148, 92, 12, 235));
+                    draw_text("P", 18.5, 64.5, 13.0, Color::from_rgba(255, 232, 128, 255));
+                    draw_text(&coin_txt, 33.0, 66.0, coin_fs, Color::from_rgba(18, 16, 12, 255));
+
+                    let sx = 10.0 + coin_w + 10.0;
+                    let max_sw = (sw - sx - 10.0).max(40.0);
+                    let mut slot_fs = 15.0f32;
+                    while slot_fs > 11.0
+                        && measure_text(&slot_info, None, slot_fs as u16, 1.0).width > max_sw
+                    {
+                        slot_fs -= 1.0;
+                    }
+                    draw_text(
+                        &slot_info,
+                        sx,
+                        65.0,
+                        slot_fs,
+                        Color::from_rgba(220, 236, 224, 248),
+                    );
+                } else if compact_sh {
+                    let bh = 32.0;
+                    let by = (top_h - bh) * 0.5;
+                    let w_btn = if sw < 760.0 { 48.0 } else { 56.0 };
+                    let g = 5.0;
+                    let x_m = sw - w_btn - 8.0;
+                    let x_s = x_m - g - w_btn;
+                    let x_i = x_s - g - w_btn;
+                    let x_c = x_i - g - w_btn;
+
+                    let title_lbl = "Boutique";
+                    let title_fs = 20.0f32;
+                    draw_text(title_lbl, 10.0, 31.0, title_fs, Color::from_rgba(255, 214, 92, 255));
+                    let tw = measure_text(title_lbl, None, title_fs as u16, 1.0).width;
+
+                    let coin_txt = format!("{} P", ascension.coins);
+                    let coin_fs = 17.0f32;
+                    let cd = measure_text(&coin_txt, None, coin_fs as u16, 1.0);
+                    let cx = 10.0 + tw + 10.0;
+                    let coin_w = cd.width + 28.0;
+                    draw_rectangle(cx, 11.0, coin_w, 26.0, Color::from_rgba(222, 168, 28, 250));
+                    draw_rectangle_lines(cx, 11.0, coin_w, 26.0, 1.6, Color::from_rgba(255, 232, 138, 255));
+                    draw_circle(cx + 11.0, 24.0, 6.0, Color::from_rgba(148, 92, 12, 235));
+                    draw_text("P", cx + 7.5, 28.0, 12.0, Color::from_rgba(255, 232, 128, 255));
+                    draw_text(&coin_txt, cx + 21.0, 30.0, coin_fs, Color::from_rgba(18, 16, 12, 255));
+
+                    let sx = cx + coin_w + 10.0;
+                    let max_sw = x_c - sx - 8.0;
+                    if max_sw >= 90.0 {
+                        let mut slot_fs = 14.0f32;
+                        while slot_fs > 11.0
+                            && measure_text(&slot_info, None, slot_fs as u16, 1.0).width > max_sw
+                        {
+                            slot_fs -= 1.0;
+                        }
+                        draw_text(
+                            &slot_info,
+                            sx,
+                            30.0,
+                            slot_fs,
+                            Color::from_rgba(220, 236, 224, 248),
+                        );
+                    }
+
+                    let b_coll = Button::new(Rect::new(x_c, by, w_btn, bh), "Cod.", Color::from_rgba(108, 62, 128, 255));
+                    let b_info = Button::new(Rect::new(x_i, by, w_btn, bh), "Fam.", Color::from_rgba(42, 86, 108, 255));
+                    let b_set = Button::new(Rect::new(x_s, by, w_btn, bh), if sw < 760.0 { "Par." } else { "Param." }, Color::from_rgba(88, 78, 54, 255));
+                    let b_menu = Button::new(Rect::new(x_m, by, w_btn, bh), "Menu", Color::from_rgba(104, 52, 52, 255));
                     if b_coll.draw_and_check() && !input_blocked {
                         sounds.play_ui_click();
                         selected_collection_item = None;
@@ -7010,25 +7195,25 @@ async fn main() {
                         }
                     }
                 } else {
-                    if !compact_sh {
-                        draw_text(&slot_info, sw - 788.0, 48.0, 20.0, Color::from_rgba(220, 236, 224, 248));
-                    } else {
-                        draw_text(&slot_info, 210.0, 34.0, 15.0, Color::from_rgba(220, 236, 224, 248));
-                    }
-                    let bh = if compact_sh { 34.0 } else { 40.0 };
+                    let title = format!("Boutique - {} P", ascension.coins);
+                    draw_text(
+                        &title,
+                        22.0,
+                        50.0,
+                        30.0,
+                        Color::from_rgba(255, 214, 92, 255),
+                    );
+                    draw_text(&slot_info, sw - 788.0, 48.0, 20.0, Color::from_rgba(220, 236, 224, 248));
+                    let bh = 40.0;
                     let by = (top_h - bh) * 0.5;
-                    let (w_c, w_i, w_s, w_m, g) = if compact_sh {
-                        (56.0, 52.0, 60.0, 56.0, 6.0)
-                    } else {
-                        (110.0, 104.0, 122.0, 118.0, 10.0)
-                    };
+                    let (w_c, w_i, w_s, w_m, g) = (110.0, 104.0, 122.0, 118.0, 10.0);
                     let x_m = sw - w_m - 12.0;
                     let x_s = x_m - g - w_s;
                     let x_i = x_s - g - w_i;
                     let x_c = x_i - g - w_c;
-                    let b_coll = Button::new(Rect::new(x_c, by, w_c, bh), if compact_sh { "Cod." } else { "Collection" }, Color::from_rgba(108, 62, 128, 255));
-                    let b_info = Button::new(Rect::new(x_i, by, w_i, bh), if compact_sh { "Fam." } else { "Familles" }, Color::from_rgba(42, 86, 108, 255));
-                    let b_set = Button::new(Rect::new(x_s, by, w_s, bh), if compact_sh { "Param." } else { "Parametres" }, Color::from_rgba(88, 78, 54, 255));
+                    let b_coll = Button::new(Rect::new(x_c, by, w_c, bh), "Collection", Color::from_rgba(108, 62, 128, 255));
+                    let b_info = Button::new(Rect::new(x_i, by, w_i, bh), "Familles", Color::from_rgba(42, 86, 108, 255));
+                    let b_set = Button::new(Rect::new(x_s, by, w_s, bh), "Parametres", Color::from_rgba(88, 78, 54, 255));
                     let b_menu = Button::new(Rect::new(x_m, by, w_m, bh), "Menu", Color::from_rgba(104, 52, 52, 255));
                     if b_coll.draw_and_check() && !input_blocked {
                         sounds.play_ui_click();
@@ -7059,28 +7244,29 @@ async fn main() {
                 }
 
                 let (g_cnt, j_cnt, k_cnt) = ascension.bag.material_counts();
-                let (tray_y, tray_tw, tray_th, tray_gap, cards_top) = if portrait_sh {
-                    // Compact boss line + clickable Sac button + stacked owned Power Tray & Spells Tray
+                let max_sp = ascension.max_spell_slots();
+                let (tray_x, sp_tray_x, tray_y, tray_tw, tray_th, tray_gap, cards_top) = if portrait_sh {
+                    // Compact boss line + clickable Sac button + unified auto-fitted Power & Spells trays
                     assets.draw_boss_emblem(
                         MetaProgress::boss_id(ascension.upcoming_boss),
-                        Rect::new(12.0, top_h + 6.0, 32.0, 32.0),
+                        Rect::new(10.0, top_h + 4.0, 26.0, 26.0),
                         WHITE,
                     );
                     let boss_lbl = format!("Boss A{}: {}", ascension.act, ascension.upcoming_boss.persona_name());
-                    let max_lbl_w = (sw - 140.0).max(120.0);
+                    let max_lbl_w = (sw - 122.0).max(100.0);
                     let mut bl_fs = 14.0f32;
                     while bl_fs > 11.0 && measure_text(&boss_lbl, None, bl_fs as u16, 1.0).width > max_lbl_w {
                         bl_fs -= 1.0;
                     }
                     draw_text(
                         &boss_lbl,
-                        50.0,
-                        top_h + 27.0,
+                        42.0,
+                        top_h + 22.0,
                         bl_fs,
                         Color::from_rgba(255, 198, 174, 245),
                     );
                     let b_sac = Button::new(
-                        Rect::new(sw - 78.0, top_h + 6.0, 66.0, 30.0),
+                        Rect::new(sw - 72.0, top_h + 4.0, 62.0, 28.0),
                         "Sac",
                         Color::from_rgba(32, 98, 72, 255),
                     );
@@ -7089,22 +7275,38 @@ async fn main() {
                         selected_workshop_digit = None;
                         modal = ActiveModal::BagWorkshop;
                     }
-                    (top_h + 56.0, 38.0, 48.0, 4.0, top_h + 152.0)
+                    let gap = 3.0f32;
+                    let total_tiles = (6 + max_sp) as f32;
+                    let fixed_overhead = 20.0 + 14.0 + 10.0 + (4 + max_sp) as f32 * gap;
+                    let tw = ((sw - fixed_overhead) / total_tiles).clamp(26.0, 42.0);
+                    let th = (tw * 1.24).clamp(32.0, 50.0);
+                    let power_exact_w = 6.0 * tw + 5.0 * gap + 14.0;
+                    let spell_exact_w = max_sp as f32 * tw + (max_sp.saturating_sub(1)) as f32 * gap;
+                    let combined_w = power_exact_w + 10.0 + spell_exact_w;
+                    let tx = ((sw - combined_w) * 0.5).max(8.0);
+                    let ty = top_h + 48.0;
+                    let sell_h = if tw < 38.0 { 24.0 } else { 28.0 };
+                    (tx, tx + power_exact_w + 10.0, ty, tw, th, gap, ty + th + sell_h + 6.0)
                 } else if compact_sh {
                     assets.draw_boss_emblem(
                         MetaProgress::boss_id(ascension.upcoming_boss),
-                        Rect::new(12.0, top_h + 8.0, 36.0, 36.0),
+                        Rect::new(10.0, top_h + 8.0, 32.0, 32.0),
                         WHITE,
                     );
+                    let boss_lbl = format!("Boss A{}: {}", ascension.act, ascension.upcoming_boss.persona_name());
+                    let mut bl_fs = 14.0f32;
+                    while bl_fs > 11.0 && measure_text(&boss_lbl, None, bl_fs as u16, 1.0).width > 186.0 {
+                        bl_fs -= 1.0;
+                    }
                     draw_text(
-                        &format!("Boss A{}: {}", ascension.act, ascension.upcoming_boss.persona_name()),
-                        54.0,
-                        top_h + 24.0,
-                        14.0,
+                        &boss_lbl,
+                        48.0,
+                        top_h + 22.0,
+                        bl_fs,
                         Color::from_rgba(255, 184, 162, 245),
                     );
                     let b_sac = Button::new(
-                        Rect::new(54.0, top_h + 31.0, 224.0, 26.0),
+                        Rect::new(48.0, top_h + 28.0, 184.0, 24.0),
                         format!("Sac: {}Or {}Jd {}Jk", g_cnt, j_cnt, k_cnt),
                         Color::from_rgba(32, 98, 72, 255),
                     );
@@ -7113,7 +7315,19 @@ async fn main() {
                         selected_workshop_digit = None;
                         modal = ActiveModal::BagWorkshop;
                     }
-                    (top_h + 18.0, 36.0, 44.0, 4.0, top_h + 94.0)
+                    let tray_avail = (sw - 8.0 - 244.0).max(180.0);
+                    let gap = 3.0f32;
+                    let total_tiles = (6 + max_sp) as f32;
+                    let fixed_overhead = 14.0 + 10.0 + (4 + max_sp) as f32 * gap;
+                    let tw = ((tray_avail - fixed_overhead) / total_tiles).clamp(24.0, 38.0);
+                    let th = (tw * 1.18).clamp(32.0, 44.0);
+                    let power_exact_w = 6.0 * tw + 5.0 * gap + 14.0;
+                    let spell_exact_w = max_sp as f32 * tw + (max_sp.saturating_sub(1)) as f32 * gap;
+                    let combined_w = power_exact_w + 10.0 + spell_exact_w;
+                    let tx = 244.0 + ((tray_avail - combined_w) * 0.5).max(0.0);
+                    let ty = top_h + 16.0;
+                    let sell_h = if tw < 38.0 { 24.0 } else { 28.0 };
+                    (tx, tx + power_exact_w + 10.0, ty, tw, th, gap, ty + th + sell_h + 6.0)
                 } else {
                     let b_sac = Button::new(
                         Rect::new(80.0, top_h + 12.0, 300.0, 32.0),
@@ -7145,19 +7359,14 @@ async fn main() {
                         21.0,
                         Color::from_rgba(255, 174, 152, 245),
                     );
-                    (top_h + 18.0, 50.0, 66.0, 6.0, top_h + 128.0)
+                    let (tw, th, gap) = (50.0f32, 66.0f32, 6.0f32);
+                    let power_exact_w = 6.0 * tw + 5.0 * gap + 14.0;
+                    let spell_exact_w = max_sp as f32 * tw + (max_sp.saturating_sub(1)) as f32 * gap;
+                    let tx = (sw - power_exact_w - spell_exact_w - 24.0).max(520.0);
+                    (tx, tx + power_exact_w + 12.0, top_h + 18.0, tw, th, gap, top_h + 128.0)
                 };
 
                 // Shop owned Power Tile Tray + Owned Spells Tray
-                let spell_step = tray_tw + tray_gap;
-                let power_w = 6.0 * spell_step + 12.0;
-                let spell_tray_w = ascension.max_spell_slots() as f32 * spell_step + 10.0;
-                let (tray_x, sp_tray_x, sp_tray_y) = if portrait_sh {
-                    (12.0, sw - spell_tray_w - 8.0, tray_y)
-                } else {
-                    let tx = (sw - power_w - spell_tray_w - 18.0).max(if compact_sh { 290.0 } else { 520.0 });
-                    (tx, tx + power_w + 8.0, tray_y)
-                };
                 let (shop_tip, sold_any) = draw_power_tray(
                     &assets,
                     &mut ascension,
@@ -7182,7 +7391,7 @@ async fn main() {
                     &mut ascension,
                     &sounds,
                     sp_tray_x,
-                    sp_tray_y,
+                    tray_y,
                     tray_tw,
                     tray_th,
                     tray_gap,
@@ -7199,7 +7408,15 @@ async fn main() {
                     save::save_state(&settings, sounds.enabled, &meta);
                 }
 
-                let bottom_pad = if compact_sh && !portrait_sh { 56.0 } else { 80.0 };
+                let (bh, bottom_margin, bottom_pad) = if portrait_sh {
+                    let bh = if sh < 620.0 { 42.0 } else { 48.0 };
+                    let bm = 10.0;
+                    (bh, bm, bh + bm + 12.0)
+                } else if compact_sh {
+                    (36.0, 8.0, 50.0)
+                } else {
+                    (52.0, 16.0, 80.0)
+                };
                 let card_count = ascension.shop_items.len().max(1);
                 let full_talismans = ascension.talismans.len() >= 4;
                 let full_seals = ascension.seals.len() >= 2;
@@ -7207,19 +7424,19 @@ async fn main() {
                 let mut buy_idx: Option<usize> = None;
 
                 if portrait_sh {
-                    // 3 + 2 grid on narrow portrait screens so every card stays readable and tappable!
-                    let card_gap = 8.0;
-                    let avail_h = (sh - cards_top - bottom_pad - card_gap).max(320.0);
-                    let row_h = (avail_h * 0.5).clamp(185.0, 260.0);
+                    // 3 + 2 grid on portrait screens sized to always stay fully visible above the bottom bar
+                    let card_gap = 7.0;
+                    let avail_h = (sh - cards_top - bottom_pad - card_gap).max(210.0);
+                    let row_h = (avail_h * 0.5).clamp(105.0, 250.0);
                     let row0_n = card_count.min(3);
-                    let row0_w = (sw - 20.0 - card_gap * (row0_n - 1) as f32) / row0_n as f32;
+                    let row0_w = (sw - 16.0 - card_gap * (row0_n - 1) as f32) / row0_n as f32;
                     let row1_n = card_count.saturating_sub(3);
                     let row1_w = row0_w;
                     let row1_total = row1_n as f32 * row1_w + row1_n.saturating_sub(1) as f32 * card_gap;
                     let row1_x0 = (sw - row1_total) * 0.5;
                     for (i, item) in ascension.shop_items.iter().enumerate() {
                         let rect = if i < 3 {
-                            Rect::new(10.0 + i as f32 * (row0_w + card_gap), cards_top, row0_w, row_h)
+                            Rect::new(8.0 + i as f32 * (row0_w + card_gap), cards_top, row0_w, row_h)
                         } else {
                             let j = i - 3;
                             Rect::new(row1_x0 + j as f32 * (row1_w + card_gap), cards_top + row_h + card_gap, row1_w, row_h)
@@ -7229,10 +7446,11 @@ async fn main() {
                         }
                     }
                 } else {
-                    let card_gap = if compact_sh { 8.0 } else { 14.0 };
-                    let card_w = ((sw - if compact_sh { 20.0 } else { 48.0 } - card_gap * (card_count - 1) as f32) / card_count as f32)
-                        .clamp(138.0, 260.0);
-                    let card_h = (sh - cards_top - bottom_pad - if compact_sh { 8.0 } else { 14.0 }).clamp(172.0, 345.0);
+                    let card_gap = if compact_sh { 7.0 } else { 14.0 };
+                    let card_w = ((sw - if compact_sh { 16.0 } else { 48.0 } - card_gap * (card_count - 1) as f32) / card_count as f32)
+                        .clamp(if compact_sh { 96.0 } else { 138.0 }, 260.0);
+                    let card_h = (sh - cards_top - bottom_pad - if compact_sh { 6.0 } else { 14.0 })
+                        .clamp(if compact_sh { 108.0 } else { 172.0 }, 345.0);
                     let total_cw = card_w * card_count as f32 + card_gap * (card_count - 1) as f32;
                     let start_cx = (sw - total_cw) * 0.5;
                     for (i, item) in ascension.shop_items.iter().enumerate() {
@@ -7265,9 +7483,8 @@ async fn main() {
 
                 let gap = if compact_sh { 10.0 } else { 18.0 };
                 let bw = ((sw - 28.0 - gap * 2.0) / 3.0).min(230.0);
-                let bh = if compact_sh && !portrait_sh { 40.0 } else { 52.0 };
                 let bx = (sw - (bw * 3.0 + gap * 2.0)) * 0.5;
-                let by = sh - bh - if compact_sh && !portrait_sh { 8.0 } else { 16.0 };
+                let by = sh - bh - bottom_margin;
 
                 let mut reroll_btn = Button::new(
                     Rect::new(bx, by, bw, bh),
@@ -7635,5 +7852,31 @@ mod balance_tests {
         assert_eq!(run.bag.pairs.len(), 26);
         assert!(run.bag.digit_pair_counts()[8] >= before_9);
         assert!(run.bag.digit_pair_counts()[2] <= before_3);
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    #[test]
+    fn zoomed_samsung_landscape_stays_landscape() {
+        let lp = LayoutProfile::detect(600.0, 290.0, 3);
+        assert!(!lp.portrait, "landscape screen must not trigger portrait layout");
+        assert!(lp.phone_mode, "compact mobile landscape must enable phone_mode");
+    }
+
+    #[test]
+    fn zoomed_samsung_portrait_detects_portrait() {
+        let lp = LayoutProfile::detect(320.0, 600.0, 3);
+        assert!(lp.portrait);
+        assert!(lp.phone_mode);
+    }
+
+    #[test]
+    fn desktop_viewport_stays_non_phone_landscape() {
+        let lp = LayoutProfile::detect(1280.0, 720.0, 0);
+        assert!(!lp.portrait);
+        assert!(!lp.phone_mode);
     }
 }
