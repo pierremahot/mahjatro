@@ -101,6 +101,29 @@ pub enum AscensionStarter {
 }
 
 impl AscensionStarter {
+    pub fn key(self) -> &'static str {
+        match self {
+            AscensionStarter::Equilibre => "Equilibre",
+            AscensionStarter::Architecte => "Architecte",
+            AscensionStarter::ForetJade => "ForetJade",
+            AscensionStarter::SablierVent => "SablierVent",
+            AscensionStarter::TrioOr => "TrioOr",
+            AscensionStarter::Arcaniste => "Arcaniste",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key.trim() {
+            "Equilibre" => Some(AscensionStarter::Equilibre),
+            "Architecte" => Some(AscensionStarter::Architecte),
+            "ForetJade" => Some(AscensionStarter::ForetJade),
+            "SablierVent" => Some(AscensionStarter::SablierVent),
+            "TrioOr" => Some(AscensionStarter::TrioOr),
+            "Arcaniste" => Some(AscensionStarter::Arcaniste),
+            _ => None,
+        }
+    }
+
     pub fn all() -> [AscensionStarter; 6] {
         [
             AscensionStarter::Equilibre,
@@ -576,6 +599,15 @@ pub struct Board {
 }
 
 impl Board {
+    /// Reconstructs a `Board` directly from saved tiles (used when resuming an Ascension run).
+    pub fn from_saved_tiles(tiles: Vec<BoardTile>, seed: u64) -> Self {
+        Self {
+            tiles,
+            undo_stack: Vec::new(),
+            rng: Rng::new(seed),
+        }
+    }
+
     /// Generates a new solvable board from the given layout positions and seed.
     /// `positions.len()` must be even.
     pub fn new(positions: &[TilePos], seed: u64) -> Self {
@@ -1201,8 +1233,45 @@ impl Board {
             .count()
     }
 
+    /// Returns true if any two remaining active non-Stone tiles can match under the active rules,
+    /// ignoring whether they are currently free or blocked.
+    pub fn has_any_possible_match_ext(
+        &self,
+        mirror_numbers: bool,
+        vortex_adjacent: bool,
+        jokers_disabled: bool,
+    ) -> bool {
+        let active: Vec<TileSpec> = self
+            .tiles
+            .iter()
+            .filter(|t| t.active && t.material != TileMaterial::Stone)
+            .map(|t| t.spec())
+            .collect();
+        if active.len() < 2 {
+            return false;
+        }
+        for i in 0..active.len() {
+            for j in (i + 1)..active.len() {
+                if active[i].matches_ext(&active[j], mirror_numbers, vortex_adjacent, jokers_disabled) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// Re-shuffles remaining active playable tiles while keeping `Stone` obstacles fixed.
     pub fn shuffle_remaining(&mut self) {
+        self.shuffle_remaining_ext(false, false, false);
+    }
+
+    /// Rule-aware shuffle that pairs remaining tiles using active seals and boss restrictions.
+    pub fn shuffle_remaining_ext(
+        &mut self,
+        mirror_numbers: bool,
+        vortex_adjacent: bool,
+        jokers_disabled: bool,
+    ) {
         let active_specs: Vec<TileSpec> = self
             .tiles
             .iter()
@@ -1221,7 +1290,14 @@ impl Board {
                 continue;
             }
             for j in (i + 1)..active_specs.len() {
-                if !used[j] && active_specs[i].matches(&active_specs[j], false, false) {
+                if !used[j]
+                    && active_specs[i].matches_ext(
+                        &active_specs[j],
+                        mirror_numbers,
+                        vortex_adjacent,
+                        jokers_disabled,
+                    )
+                {
                     used[i] = true;
                     used[j] = true;
                     pairs.push((active_specs[i], active_specs[j]));
@@ -2888,5 +2964,51 @@ mod tests {
             }
         }
         assert!(board.special_material_count() >= 3);
+    }
+
+    #[test]
+    fn has_any_possible_match_respects_rules_and_orphans() {
+        let b1 = BoardTile {
+            pos: TilePos { x: 0, y: 0, z: 0 },
+            kind: TileKind::Bamboo(2),
+            material: TileMaterial::Normal,
+            active: true,
+        };
+        let c5 = BoardTile {
+            pos: TilePos { x: 2, y: 0, z: 0 },
+            kind: TileKind::Circle(5),
+            material: TileMaterial::Normal,
+            active: true,
+        };
+        let b2_joker = BoardTile {
+            pos: TilePos { x: 0, y: 0, z: 0 },
+            kind: TileKind::Bamboo(2),
+            material: TileMaterial::Joker,
+            active: true,
+        };
+        let c2 = BoardTile {
+            pos: TilePos { x: 2, y: 0, z: 0 },
+            kind: TileKind::Circle(2),
+            material: TileMaterial::Normal,
+            active: true,
+        };
+
+        // Two unmatchable orphan tiles
+        let orphan_board = Board::from_saved_tiles(vec![b1, c5], 1);
+        assert!(!orphan_board.has_any_possible_match_ext(false, false, false));
+
+        // Single remaining tile can never match
+        let single_board = Board::from_saved_tiles(vec![b1], 1);
+        assert!(!single_board.has_any_possible_match_ext(true, true, false));
+
+        // Joker matches anything unless disabled by Oeil de Verite
+        let joker_board = Board::from_saved_tiles(vec![b2_joker, c5], 1);
+        assert!(joker_board.has_any_possible_match_ext(false, false, false));
+        assert!(!joker_board.has_any_possible_match_ext(false, false, true));
+
+        // Mirror seal matches same digit across different suits
+        let mirror_board = Board::from_saved_tiles(vec![b1, c2], 1);
+        assert!(!mirror_board.has_any_possible_match_ext(false, false, false));
+        assert!(mirror_board.has_any_possible_match_ext(true, false, false));
     }
 }

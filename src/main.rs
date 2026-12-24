@@ -18,11 +18,11 @@ use tiles::{
 };
 use ui::{
     draw_bag_workshop_modal, draw_centered_wrapped_text, draw_collection_modal, draw_info_modal,
-    draw_mini_suit_tile, draw_settings_modal, draw_tooltip, draw_top_bar_bg,
-    draw_unlock_recap_modal, draw_wrapped_text, format_duration, BossKind, Button, CollectionItem,
-    CollectionTab, FloatingText, FlyingToken, MetaProgress, Particle, RuleSealKind,
-    ScoreEffectTier, Shockwave, ShopItem, ShopOffer, SpellKind, TalismanCategory, TalismanKind,
-    UnlockCondition, UnlockRecapItem, UnlockVisual,
+    draw_mini_suit_tile, draw_settings_modal, draw_star_5, draw_tooltip, draw_top_bar_bg,
+    draw_unlock_recap_modal, draw_wrapped_text, format_compact_score, format_duration, BossKind,
+    Button, CollectionItem, CollectionTab, FloatingText, FlyingToken, MetaProgress, Particle,
+    RuleSealKind, ScoreEffectTier, Shockwave, ShopItem, ShopOffer, SpellKind, TalismanCategory,
+    TalismanKind, UnlockCondition, UnlockRecapItem, UnlockVisual,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,12 +62,19 @@ enum GameState {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ConfirmAction {
+    EndAscensionRun,
+    OverwriteWithStarter(AscensionStarter),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ActiveModal {
     None,
     Settings,
     Info,
     Collection,
     BagWorkshop,
+    Confirm(ConfirmAction),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,6 +160,7 @@ struct AscensionRun {
     reroll_cost: i32,
     level_won: bool,
     run_lost: bool,
+    loss_reason: String,
 }
 
 impl AscensionRun {
@@ -255,6 +263,7 @@ impl AscensionRun {
             reroll_cost: 2,
             level_won: false,
             run_lost: false,
+            loss_reason: String::new(),
         };
         run.refresh_shop_items(rng, meta);
         run
@@ -1876,10 +1885,570 @@ impl AscensionRun {
         self.level_won = false;
         self.run_complete_modal = false;
         self.run_lost = false;
+        self.loss_reason.clear();
         self.reroll_cost = 2;
         self.refresh_shop_items(rng, meta);
         self.record_shop_discoveries(meta);
     }
+
+    fn check_board_deadlock_reason(&self, board: &Board) -> Option<&'static str> {
+        if self.level_won
+            || self.pending_win_celebration
+            || self.run_lost
+            || self.run_complete_modal
+            || self.score >= self.target
+        {
+            return None;
+        }
+        let rem = board.remaining_count();
+        if rem == 0 {
+            return Some("Plateau vide - Score insuffisant");
+        }
+        if rem == 1 {
+            return Some("Impasse - Derniere tuile impossible a apparier");
+        }
+        let mirror_on = self.mirror_active();
+        let vortex_on = self.vortex_active();
+        let jokers_disabled = self.jokers_disabled();
+        if !board
+            .available_pairs_ext(mirror_on, vortex_on, jokers_disabled)
+            .is_empty()
+        {
+            return None;
+        }
+        if !board.has_any_possible_match_ext(mirror_on, vortex_on, jokers_disabled) {
+            let has_brise = self.spells.contains(&SpellKind::BriseBoss);
+            let can_masque =
+                self.spells.contains(&SpellKind::MasqueArcane) && (!jokers_disabled || has_brise);
+            let can_align = self.spells.contains(&SpellKind::AlignementZen)
+                && board.has_any_possible_match_ext(true, vortex_on, jokers_disabled);
+            let can_brise = has_brise
+                && jokers_disabled
+                && board.has_any_possible_match_ext(mirror_on, vortex_on, false);
+            if can_masque || can_align || can_brise {
+                return None;
+            }
+            return Some("Impasse - Plus aucune paire realisable");
+        }
+        if matches!(self.active_boss(), Some(BossKind::TaxeImperiale)) && self.coins < 3 {
+            let can_pluie = self.spells.contains(&SpellKind::PluiePieces);
+            let can_brise = self.spells.contains(&SpellKind::BriseBoss);
+            let can_forge = self.spells.contains(&SpellKind::ForgeAstrale)
+                && !self.talismans.iter().any(|(_, lv)| *lv < 3);
+            let can_masque = self.spells.contains(&SpellKind::MasqueArcane) && !jokers_disabled;
+            let can_align = self.spells.contains(&SpellKind::AlignementZen)
+                && !board
+                    .available_pairs_ext(true, vortex_on, jokers_disabled)
+                    .is_empty();
+            if can_pluie || can_brise || can_forge || can_masque || can_align {
+                return None;
+            }
+            return Some("Impasse - Pas assez de pieces pour melanger");
+        }
+        None
+    }
+}
+
+const ALL_BOSSES: [BossKind; 6] = [
+    BossKind::BrouillardJade,
+    BossKind::VentContraire(Suit::Bamboo),
+    BossKind::TaxeImperiale,
+    BossKind::CoupureCombo,
+    BossKind::OeilDeVerite,
+    BossKind::SceauDuSilence,
+];
+
+fn build_saved_run(
+    phase: save::SavedAscensionPhase,
+    ascension: &AscensionRun,
+    board: &Board,
+    architect_board: &ArchitectBoard,
+) -> save::SavedAscensionRun {
+    save::SavedAscensionRun {
+        phase,
+        starter: ascension.starter,
+        act: ascension.act,
+        round_in_act: ascension.round_in_act,
+        endless_mode: ascension.endless_mode,
+        run_complete_modal: ascension.run_complete_modal,
+        boss: ascension.boss,
+        upcoming_boss: ascension.upcoming_boss,
+        defeated_boss_ids: ascension.defeated_boss_ids.clone(),
+        coins: ascension.coins,
+        last_payout_summary: ascension.last_payout_summary.clone(),
+        score: ascension.score,
+        target: ascension.target,
+        speed_timer: ascension.speed_timer,
+        speed_max: ascension.speed_max,
+        last_suit: ascension.last_suit,
+        combo_mult: ascension.combo_mult,
+        last_formula: ascension.last_formula.clone(),
+        suit_base_bonus: ascension.suit_base_bonus,
+        suit_mult_bonus: ascension.suit_mult_bonus,
+        digit_base_bonus: ascension.digit_base_bonus,
+        digit_mult_bonus: ascension.digit_mult_bonus,
+        bag_purge_cost: ascension.bag_purge_cost,
+        bag: ascension.bag.clone(),
+        talismans: ascension.talismans.clone(),
+        seals: ascension.seals.clone(),
+        spells: ascension.spells.clone(),
+        eclipse_next_move: ascension.eclipse_next_move,
+        align_zen_moves: ascension.align_zen_moves,
+        boss_neutralized: ascension.boss_neutralized,
+        spell_cast_this_round: ascension.spell_cast_this_round,
+        run_spells_cast: ascension.run_spells_cast,
+        encre_bonus_base: ascension.encre_bonus_base,
+        fourneau_bonus_mult: ascension.fourneau_bonus_mult,
+        horloge_bonus_mult: ascension.horloge_bonus_mult,
+        suits_played_mask: ascension.suits_played_mask,
+        round_pairs_played: ascension.round_pairs_played,
+        voeu_double_talismans: ascension.voeu_double_talismans,
+        forge_pair_counter: ascension.forge_pair_counter,
+        cascade_streak: ascension.cascade_streak,
+        boss_phase2_triggered: ascension.boss_phase2_triggered,
+        shop_items: ascension.shop_items.clone(),
+        reroll_cost: ascension.reroll_cost,
+        level_won: ascension.level_won,
+        board_tiles: if ascension.starter == AscensionStarter::Architecte {
+            Vec::new()
+        } else {
+            board.tiles.clone()
+        },
+        architect_slots: architect_board.slots,
+        architect_draw_pile: architect_board.draw_pile.clone(),
+        architect_hand: architect_board.hand.clone(),
+    }
+}
+
+fn persist_ascension_run(
+    phase: save::SavedAscensionPhase,
+    ascension: &AscensionRun,
+    board: &Board,
+    architect_board: &ArchitectBoard,
+) -> Option<save::SavedRunSummary> {
+    if ascension.run_lost {
+        return None;
+    }
+    let snapshot = build_saved_run(phase, ascension, board, architect_board);
+    let summary = snapshot.summary();
+    save::save_active_run(&snapshot);
+    Some(summary)
+}
+
+fn restore_saved_run(
+    saved: save::SavedAscensionRun,
+    rng: &mut Rng,
+) -> (AscensionRun, Board, ArchitectBoard, GameState) {
+    let pending_win = saved.score >= saved.target && !saved.level_won && !saved.run_complete_modal;
+    let run = AscensionRun {
+        starter: saved.starter,
+        act: saved.act,
+        round_in_act: saved.round_in_act,
+        endless_mode: saved.endless_mode,
+        run_complete_modal: saved.run_complete_modal,
+        boss: saved.boss,
+        upcoming_boss: saved.upcoming_boss,
+        defeated_boss_ids: saved.defeated_boss_ids,
+        coins: saved.coins,
+        last_payout_summary: saved.last_payout_summary,
+        score: saved.score,
+        displayed_score: saved.score as f64,
+        tally_start_score: saved.score as f64,
+        tally_elapsed: 0.0,
+        tally_duration: 0.0,
+        tick_cooldown: 0.0,
+        tick_step: 0,
+        last_move_total: 0,
+        pending_big_score_fanfare: false,
+        pending_win_celebration: pending_win,
+        score_spark_cooldown: 0.0,
+        speed_timer: saved.speed_timer,
+        speed_max: saved.speed_max,
+        target: saved.target,
+        last_suit: saved.last_suit,
+        combo_mult: saved.combo_mult,
+        last_formula: saved.last_formula,
+        formula_pop: 0.0,
+        suit_base_bonus: saved.suit_base_bonus,
+        suit_mult_bonus: saved.suit_mult_bonus,
+        digit_base_bonus: saved.digit_base_bonus,
+        digit_mult_bonus: saved.digit_mult_bonus,
+        bag_purge_cost: saved.bag_purge_cost,
+        bag: saved.bag,
+        talismans: saved.talismans,
+        talisman_pops: [0.0; 4],
+        seals: saved.seals,
+        seal_pops: [0.0; 2],
+        spells: saved.spells,
+        spell_pops: [0.0; 3],
+        eclipse_next_move: saved.eclipse_next_move,
+        align_zen_moves: saved.align_zen_moves,
+        boss_neutralized: saved.boss_neutralized,
+        spell_cast_this_round: saved.spell_cast_this_round,
+        run_spells_cast: saved.run_spells_cast,
+        encre_bonus_base: saved.encre_bonus_base,
+        fourneau_bonus_mult: saved.fourneau_bonus_mult,
+        horloge_bonus_mult: saved.horloge_bonus_mult,
+        suits_played_mask: saved.suits_played_mask,
+        round_pairs_played: saved.round_pairs_played,
+        voeu_double_talismans: saved.voeu_double_talismans,
+        forge_pair_counter: saved.forge_pair_counter,
+        trigger_queue: VecDeque::new(),
+        trigger_timer: 0.0,
+        trigger_step_idx: 0,
+        active_trigger_badges: Vec::new(),
+        active_calc_label: String::new(),
+        active_calc_badge: String::new(),
+        active_calc_color: Color::from_rgba(255, 224, 118, 255),
+        calc_banner_timer: 0.0,
+        pending_tally_score: None,
+        pending_was_triplet: false,
+        pending_climax_tier: None,
+        cascade_streak: saved.cascade_streak,
+        boss_taunt: saved
+            .boss
+            .map_or_else(String::new, |b| b.taunt_intro().to_string()),
+        boss_flash: 0.0,
+        boss_hurt_flash: 0.0,
+        boss_intro_timer: 0.0,
+        boss_phase2_triggered: saved.boss_phase2_triggered,
+        pending_boss_phase2: false,
+        shop_items: saved.shop_items,
+        reroll_cost: saved.reroll_cost,
+        level_won: saved.level_won,
+        run_lost: false,
+        loss_reason: String::new(),
+    };
+    let (board, architect_board) = if run.starter == AscensionStarter::Architecte {
+        let ab = ArchitectBoard {
+            slots: saved.architect_slots,
+            draw_pile: saved.architect_draw_pile,
+            hand: saved.architect_hand,
+        };
+        (new_ascension_board(&run, rng), ab)
+    } else {
+        let b = if saved.board_tiles.is_empty() {
+            new_ascension_board(&run, rng)
+        } else {
+            Board::from_saved_tiles(saved.board_tiles, rng.next_u64())
+        };
+        let ab = ArchitectBoard::new(&run.bag, rng.next_u64());
+        (b, ab)
+    };
+    let target_state = match saved.phase {
+        save::SavedAscensionPhase::Playing => GameState::Ascension,
+        save::SavedAscensionPhase::Shop => GameState::Shop,
+    };
+    (run, board, architect_board, target_state)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn start_new_ascension_run(
+    starter: AscensionStarter,
+    ui_rng: &mut Rng,
+    meta: &mut MetaProgress,
+    settings: &VisualSettings,
+    sound_enabled: bool,
+    sounds: &SoundBank,
+    ascension: &mut AscensionRun,
+    board: &mut Board,
+    architect_board: &mut ArchitectBoard,
+    saved_run_summary: &mut Option<save::SavedRunSummary>,
+    selected_hand: &mut Option<usize>,
+    view_zoom: &mut f32,
+    view_pan: &mut Vec2,
+    modal_grace: &mut f32,
+    selected: &mut Option<usize>,
+    hint_pair: &mut Option<(usize, usize)>,
+    floating_texts: &mut Vec<FloatingText>,
+    flying_tokens: &mut Vec<FlyingToken>,
+    particles: &mut Vec<Particle>,
+    shockwaves: &mut Vec<Shockwave>,
+) -> GameState {
+    sounds.play_shuffle();
+    *ascension = AscensionRun::new(starter, ui_rng, meta);
+    ascension.record_shop_discoveries(meta);
+    save::save_state(settings, sound_enabled, meta);
+    if starter == AscensionStarter::Architecte {
+        *architect_board = ArchitectBoard::new(&ascension.bag, ui_rng.next_u64());
+        *selected_hand = Some(0);
+    } else {
+        *board = new_ascension_board(ascension, ui_rng);
+    }
+    *saved_run_summary =
+        persist_ascension_run(save::SavedAscensionPhase::Playing, ascension, board, architect_board);
+    *view_zoom = 1.0;
+    *view_pan = Vec2::ZERO;
+    *modal_grace = 0.0;
+    *selected = None;
+    *hint_pair = None;
+    floating_texts.clear();
+    flying_tokens.clear();
+    particles.clear();
+    shockwaves.clear();
+    GameState::Ascension
+}
+
+fn draw_boss_trophy_strip(
+    assets: &TileAssets,
+    meta: &MetaProgress,
+    rect: Rect,
+    compact: bool,
+    allow_hover: bool,
+) -> Option<(f32, f32, String, String, String, Color)> {
+    draw_rectangle(rect.x, rect.y, rect.w, rect.h, Color::from_rgba(16, 26, 22, 228));
+    draw_rectangle_lines(
+        rect.x,
+        rect.y,
+        rect.w,
+        rect.h,
+        1.5,
+        Color::from_rgba(182, 162, 108, 175),
+    );
+    let pad = 6.0;
+    let gap = if compact { 4.0 } else { 8.0 };
+    let slot_w = ((rect.w - pad * 2.0 - gap * 5.0) / 6.0).max(24.0);
+    let slot_h = (rect.h - 8.0).max(20.0);
+    let (mx, my) = mouse_position();
+    let mut tooltip = None;
+
+    for (i, &boss) in ALL_BOSSES.iter().enumerate() {
+        let id = MetaProgress::boss_id(boss);
+        let seen = meta.has_boss(id);
+        let defeats = meta.boss_defeats(id);
+        let best = meta.boss_best_score(id);
+        let defeated = defeats > 0;
+        let sx = rect.x + pad + i as f32 * (slot_w + gap);
+        let sy = rect.y + 4.0;
+        let srect = Rect::new(sx, sy, slot_w, slot_h);
+        let hov = allow_hover && srect.contains(Vec2::new(mx, my));
+        let ac = boss.aura_color();
+
+        draw_rectangle(
+            sx,
+            sy,
+            slot_w,
+            slot_h,
+            if defeated {
+                Color::from_rgba(48, 38, 16, 236)
+            } else if seen {
+                Color::from_rgba(38, 22, 22, 222)
+            } else {
+                Color::from_rgba(20, 24, 22, 198)
+            },
+        );
+        draw_rectangle_lines(
+            sx,
+            sy,
+            slot_w,
+            slot_h,
+            if hov { 2.2 } else { 1.3 },
+            if hov {
+                Color::from_rgba(255, 224, 102, 255)
+            } else if defeated {
+                Color::from_rgba(244, 206, 86, 225)
+            } else if seen {
+                Color::new(ac.r, ac.g, ac.b, 0.62)
+            } else {
+                Color::from_rgba(74, 80, 78, 155)
+            },
+        );
+
+        if seen || defeated {
+            let em_sz = (slot_h - 6.0).clamp(18.0, if compact { 26.0 } else { 32.0 });
+            let show_text = slot_w >= 62.0;
+            let ex = if show_text {
+                sx + 4.0
+            } else {
+                sx + (slot_w - em_sz) * 0.5
+            };
+            let ey = sy + (slot_h - em_sz) * 0.5;
+            let tint = if defeated {
+                WHITE
+            } else {
+                Color::new(0.86, 0.80, 0.78, 0.90)
+            };
+            assets.draw_boss_emblem(id, Rect::new(ex, ey, em_sz, em_sz), tint);
+
+            if defeated {
+                let star_r = if compact { 5.2 } else { 6.2 };
+                draw_star_5(
+                    ex + em_sz - 2.0,
+                    ey + 4.0,
+                    star_r,
+                    star_r * 0.46,
+                    Color::from_rgba(255, 220, 68, 255),
+                );
+            }
+            if show_text {
+                let tx = ex + em_sz + 5.0;
+                let max_tw = (sx + slot_w - tx - 3.0).max(16.0);
+                let line1 = if defeated {
+                    format!("x{defeats}")
+                } else {
+                    "Vu".to_string()
+                };
+                let mut fs1 = if compact { 12.0f32 } else { 15.0f32 };
+                while fs1 > 10.0 && measure_text(&line1, None, fs1 as u16, 1.0).width > max_tw {
+                    fs1 -= 1.0;
+                }
+                if defeated && slot_h >= 28.0 && slot_w >= 86.0 {
+                    draw_text(
+                        &line1,
+                        tx,
+                        sy + slot_h * 0.44,
+                        fs1,
+                        Color::from_rgba(255, 228, 128, 255),
+                    );
+                    let line2 = format_compact_score(best);
+                    let mut fs2 = if compact { 11.0f32 } else { 13.0f32 };
+                    while fs2 > 9.0 && measure_text(&line2, None, fs2 as u16, 1.0).width > max_tw {
+                        fs2 -= 1.0;
+                    }
+                    draw_text(
+                        &line2,
+                        tx,
+                        sy + slot_h * 0.84,
+                        fs2,
+                        Color::from_rgba(232, 240, 214, 240),
+                    );
+                } else {
+                    draw_text(
+                        &line1,
+                        tx,
+                        sy + slot_h * 0.64,
+                        fs1,
+                        if defeated {
+                            Color::from_rgba(255, 228, 128, 255)
+                        } else {
+                            Color::from_rgba(218, 178, 168, 225)
+                        },
+                    );
+                }
+            } else if defeated {
+                let badge = format!("x{defeats}");
+                let bd = measure_text(&badge, None, 10, 1.0);
+                draw_rectangle(
+                    sx + slot_w - bd.width - 4.0,
+                    sy + slot_h - 11.0,
+                    bd.width + 4.0,
+                    11.0,
+                    Color::from_rgba(24, 18, 8, 225),
+                );
+                draw_text(
+                    &badge,
+                    sx + slot_w - bd.width - 2.0,
+                    sy + slot_h - 2.0,
+                    10.0,
+                    Color::from_rgba(255, 228, 128, 255),
+                );
+            }
+        } else {
+            let q = "?";
+            let qd = measure_text(q, None, if compact { 16 } else { 20 }, 1.0);
+            draw_text(
+                q,
+                sx + (slot_w - qd.width) * 0.5,
+                sy + slot_h * 0.68,
+                if compact { 16.0 } else { 20.0 },
+                Color::from_rgba(128, 138, 132, 210),
+            );
+        }
+
+        if hov {
+            let (title, subtitle, body, accent) = if seen || defeated {
+                let sub = if defeated {
+                    format!("Vaincu x{defeats} | Record: {best} pts")
+                } else {
+                    "Rencontre - Pas encore vaincu".to_string()
+                };
+                (
+                    boss.persona_name().to_string(),
+                    sub,
+                    format!("{} : {}", boss.persona_role(), boss.description()),
+                    if defeated {
+                        Color::from_rgba(255, 218, 82, 255)
+                    } else {
+                        ac
+                    },
+                )
+            } else {
+                (
+                    "Boss inconnu".to_string(),
+                    "Non rencontre".to_string(),
+                    "Atteignez la Manche 3 d'un Acte pour decouvrir ce Boss.".to_string(),
+                    Color::from_rgba(148, 158, 152, 255),
+                )
+            };
+            tooltip = Some((sx + slot_w * 0.5, sy + slot_h + 6.0, title, subtitle, body, accent));
+        }
+    }
+    tooltip
+}
+
+fn draw_confirm_modal(action: ConfirmAction) -> (bool, bool) {
+    let sw = screen_width();
+    let sh = screen_height();
+    draw_rectangle(0.0, 0.0, sw, sh, Color::from_rgba(0, 0, 0, 178));
+
+    let mw = (sw - 28.0).min(540.0);
+    let mh = if sh < 420.0 { 196.0 } else { 236.0 };
+    let mx = (sw - mw) * 0.5;
+    let my = (sh - mh) * 0.5;
+    let (title, body, confirm_lbl, confirm_col, border_col) = match action {
+        ConfirmAction::EndAscensionRun => (
+            "Terminer la partie en cours ?".to_string(),
+            "Votre progression Ascension actuelle sera definitivement perdue (Codex et records conserves).".to_string(),
+            "Terminer",
+            Color::from_rgba(168, 46, 46, 255),
+            Color::from_rgba(232, 92, 76, 255),
+        ),
+        ConfirmAction::OverwriteWithStarter(starter) => (
+            "Remplacer la partie en cours ?".to_string(),
+            format!(
+                "1 seule partie Ascension en cours a la fois. Lancer \"{}\" effacera definitivement la partie sauvegardee.",
+                starter.title()
+            ),
+            "Remplacer",
+            Color::from_rgba(176, 86, 38, 255),
+            Color::from_rgba(244, 198, 86, 255),
+        ),
+    };
+
+    draw_rectangle(mx + 4.0, my + 6.0, mw, mh, Color::from_rgba(0, 0, 0, 140));
+    draw_rectangle(mx, my, mw, mh, Color::from_rgba(26, 20, 20, 250));
+    draw_rectangle(mx, my, mw, 7.0, border_col);
+    draw_rectangle_lines(mx, my, mw, mh, 3.0, border_col);
+
+    draw_centered_wrapped_text(
+        &title,
+        sw * 0.5,
+        my + if sh < 420.0 { 38.0 } else { 46.0 },
+        mw - 28.0,
+        if mw < 380.0 { 20.0 } else { 26.0 },
+        28.0,
+        Color::from_rgba(255, 228, 178, 255),
+    );
+    draw_centered_wrapped_text(
+        &body,
+        sw * 0.5,
+        my + if sh < 420.0 { 78.0 } else { 96.0 },
+        mw - 34.0,
+        if mw < 380.0 { 15.0 } else { 18.0 },
+        if mw < 380.0 { 19.0 } else { 23.0 },
+        Color::from_rgba(238, 226, 222, 245),
+    );
+
+    let gap = 14.0;
+    let bw = ((mw - 42.0 - gap) * 0.5).min(200.0);
+    let bh = if sh < 420.0 { 40.0 } else { 48.0 };
+    let bx = sw * 0.5 - bw - gap * 0.5;
+    let by = my + mh - bh - 16.0;
+    let b_cancel = Button::new(Rect::new(bx, by, bw, bh), "Annuler", Color::from_rgba(58, 78, 86, 255));
+    let b_ok = Button::new(Rect::new(bx + bw + gap, by, bw, bh), confirm_lbl, confirm_col);
+    let cancelled = b_cancel.draw_and_check() || is_key_pressed(KeyCode::Escape);
+    let confirmed = !cancelled && b_ok.draw_and_check();
+    (confirmed, cancelled)
 }
 
 fn today_day_index() -> u64 {
@@ -3043,6 +3612,7 @@ fn draw_boss_side_panel(
     assets: &TileAssets,
     boss: BossKind,
     ascension: &AscensionRun,
+    meta: &MetaProgress,
     top_h: f32,
     bottom_h: f32,
     t_now: f32,
@@ -3093,7 +3663,19 @@ fn draw_boss_side_panel(
     } else {
         WHITE
     };
-    assets.draw_boss_emblem(MetaProgress::boss_id(boss), Rect::new(ex, ey, em_sz, em_sz), tint);
+    let boss_id = MetaProgress::boss_id(boss);
+    assets.draw_boss_emblem(boss_id, Rect::new(ex, ey, em_sz, em_sz), tint);
+    let defeats = meta.boss_defeats(boss_id);
+    let best_boss = meta.boss_best_score(boss_id);
+    if defeats > 0 {
+        draw_star_5(
+            ex + em_sz - 6.0,
+            ey + 10.0,
+            12.0,
+            5.4,
+            Color::from_rgba(255, 220, 68, 255),
+        );
+    }
 
     draw_centered_wrapped_text(
         boss.persona_name(),
@@ -3107,16 +3689,31 @@ fn draw_boss_side_panel(
     draw_centered_wrapped_text(
         boss.persona_role(),
         px + pw * 0.5,
-        py + 176.0,
+        py + 174.0,
         pw - 18.0,
         17.0,
         20.0,
         Color::from_rgba(232, 186, 174, 235),
     );
+    if defeats > 0 {
+        let rec_lbl = format!("Vaincu x{defeats} | Rec: {}", format_compact_score(best_boss));
+        let mut rfs = 14.0f32;
+        while rfs > 10.0 && measure_text(&rec_lbl, None, rfs as u16, 1.0).width > pw - 22.0 {
+            rfs -= 1.0;
+        }
+        let rd = measure_text(&rec_lbl, None, rfs as u16, 1.0);
+        draw_text(
+            &rec_lbl,
+            px + (pw - rd.width) * 0.5,
+            py + 195.0,
+            rfs,
+            Color::from_rgba(255, 224, 112, 248),
+        );
+    }
 
     // Boss HP bar (drains as score approaches target)
     let hp_ratio = (1.0 - ascension.displayed_score as f32 / ascension.target.max(1) as f32).clamp(0.0, 1.0);
-    let hp_y = py + 202.0;
+    let hp_y = py + if defeats > 0 { 214.0 } else { 202.0 };
     let hp_w = pw - 26.0;
     let hp_x = px + 13.0;
     draw_text("PV du Boss", hp_x, hp_y, 16.0, Color::from_rgba(242, 214, 208, 235));
@@ -3295,7 +3892,7 @@ impl LayoutProfile {
     }
 }
 
-const APP_VERSION: &str = "v20";
+const APP_VERSION: &str = "v21";
 
 /// Draws a subtle version watermark along the bottom edge of every screen.
 fn draw_version_watermark(sw: f32, sh: f32, state: GameState, layout: LayoutProfile) {
@@ -3394,6 +3991,8 @@ async fn main() {
         new_classic_board_for_mode(selected_classic_mode, classic_board_seed);
     let mut ascension = AscensionRun::new(AscensionStarter::Equilibre, &mut ui_rng, &meta);
     let mut architect_board = ArchitectBoard::new(&ascension.bag, ui_rng.next_u64());
+    let mut saved_run_summary: Option<save::SavedRunSummary> =
+        save::load_active_run().map(|r| r.summary());
     let mut selected: Option<usize> = None;
     let mut selected_hand: Option<usize> = None;
     let mut hint_pair: Option<(usize, usize)> = None;
@@ -3576,8 +4175,8 @@ async fn main() {
                 );
                 let before_u = UnlockSnapshot::capture(&meta);
                 meta.best_coins = meta.best_coins.max(ascension.coins);
-                if ascension.boss.is_some() {
-                    meta.total_bosses_defeated += 1;
+                if let Some(boss) = ascension.boss {
+                    meta.record_boss_defeat(boss, ascension.score);
                 }
                 if ascension.act == 4 && ascension.round_in_act == 3 && !ascension.endless_mode {
                     ascension.run_complete_modal = true;
@@ -3585,6 +4184,12 @@ async fn main() {
                 }
                 collect_new_unlocks(&before_u, &meta, &mut pending_unlock_recap, &mut unlock_banner);
                 save::save_state(&settings, sounds.enabled, &meta);
+                saved_run_summary = persist_ascension_run(
+                    save::SavedAscensionPhase::Playing,
+                    &ascension,
+                    &board,
+                    &architect_board,
+                );
                 if ascension.run_complete_modal && !pending_unlock_recap.is_empty() && !recap_active {
                     recap_active = true;
                     recap_index = 0;
@@ -3763,20 +4368,38 @@ async fn main() {
                 );
                 let pill_y2 = c2.y + c2.h - pill_h - if compact_card { 10.0 } else { 18.0 };
                 draw_rectangle(c2.x + 14.0, pill_y2, c2.w - 28.0, pill_h, Color::from_rgba(34, 14, 16, 210));
-                draw_centered_wrapped_text(
-                    &format!(
+                let asc_pill_txt = if let Some(ref sum) = saved_run_summary {
+                    let inf_tag = if sum.endless_mode { "INF " } else { "" };
+                    let phase_tag = if sum.phase == save::SavedAscensionPhase::Shop {
+                        " (Boutique)"
+                    } else {
+                        ""
+                    };
+                    format!(
+                        "En cours : {inf_tag}A{} M{}/3{phase_tag}",
+                        sum.act, sum.round_in_act
+                    )
+                } else {
+                    format!(
                         "Acte max {}  |  {} vict.  |  Codex {}/{}",
                         meta.best_act,
                         meta.ascension_wins,
                         meta.total_codex_seen(),
                         MetaProgress::total_codex_count()
-                    ),
+                    )
+                };
+                draw_centered_wrapped_text(
+                    &asc_pill_txt,
                     c2.x + c2.w * 0.5,
                     pill_y2 + pill_h * 0.65,
                     c2.w - 36.0,
                     if compact_card { 16.0 } else { 19.0 },
                     20.0,
-                    Color::from_rgba(255, 208, 118, 245),
+                    if saved_run_summary.is_some() {
+                        Color::from_rgba(136, 244, 178, 250)
+                    } else {
+                        Color::from_rgba(255, 208, 118, 245)
+                    },
                 );
 
                 if !input_blocked && is_mouse_button_pressed(MouseButton::Left) {
@@ -4494,23 +5117,38 @@ async fn main() {
                     if compact_as { 21.0 } else { 29.0 },
                     Color::from_rgba(255, 220, 108, 255),
                 );
-                let prog_txt = if compact_as {
-                    format!("Acte max: {} | Vict: {}", meta.best_act, meta.ascension_wins)
-                } else {
-                    format!(
-                        "Objectif: Vaincre le Boss Final (Acte 4) puis Mode Infini  |  Meilleur Acte: {}  |  Victoires: {}",
-                        meta.best_act, meta.ascension_wins
-                    )
-                };
-                draw_text(
-                    &prog_txt,
-                    if compact_as { 14.0 } else { 24.0 },
-                    if compact_as && !portrait_as { 44.0 } else { 56.0 },
-                    if compact_as { 15.0 } else { 20.0 },
-                    Color::from_rgba(214, 236, 220, 245),
-                );
                 let cw = if compact_as { 142.0 } else { 192.0 };
                 let ch = if compact_as { 34.0 } else { 44.0 };
+                let prog_txt = if compact_as {
+                    format!(
+                        "Acte {} | Vict: {} | Boss: {}/6",
+                        meta.best_act,
+                        meta.ascension_wins,
+                        meta.unique_bosses_defeated()
+                    )
+                } else {
+                    format!(
+                        "Objectif: Vaincre le Boss Final (Acte 4) puis Infini  |  Acte max: {}  |  Vict.: {}  |  Boss: {}/6",
+                        meta.best_act,
+                        meta.ascension_wins,
+                        meta.unique_bosses_defeated()
+                    )
+                };
+                let prog_x = if compact_as { 14.0 } else { 24.0 };
+                let prog_max_w = (sw - cw - prog_x - if compact_as { 20.0 } else { 36.0 }).max(100.0);
+                let mut prog_fs = if compact_as { 15.0f32 } else { 20.0f32 };
+                while prog_fs > 11.0
+                    && measure_text(&prog_txt, None, prog_fs as u16, 1.0).width > prog_max_w
+                {
+                    prog_fs -= 1.0;
+                }
+                draw_text(
+                    &prog_txt,
+                    prog_x,
+                    if compact_as && !portrait_as { 44.0 } else { 56.0 },
+                    prog_fs,
+                    Color::from_rgba(214, 236, 220, 245),
+                );
                 let b_asc_coll = Button::new(
                     Rect::new(sw - cw - if compact_as { 12.0 } else { 24.0 }, (top_h - ch) * 0.5, cw, ch),
                     format!("Codex ({}/{})", meta.total_codex_seen(), MetaProgress::total_codex_count()),
@@ -4527,13 +5165,234 @@ async fn main() {
                 let rows = 6 / cols;
                 let margin_x = if compact_as { 14.0 } else { 48.0 };
                 let gap_x = if compact_as { 10.0 } else { 18.0 };
-                let gap_y = if compact_as { 10.0 } else { 16.0 };
+                let gap_y = if compact_as { 8.0 } else { 16.0 };
+                let banner_x = margin_x;
+                let banner_w = sw - margin_x * 2.0;
+
+                let mut want_resume = false;
+                let start_y = if let Some(ref sum) = saved_run_summary {
+                    let inf_tag = if sum.endless_mode { "INF " } else { "" };
+                    let phase_tag = if sum.phase == save::SavedAscensionPhase::Shop {
+                        " (Boutique)"
+                    } else {
+                        ""
+                    };
+                    if portrait_as {
+                        let by = top_h + 6.0;
+                        let bh_ban = 56.0;
+                        draw_rectangle(banner_x, by, banner_w, bh_ban, Color::from_rgba(20, 48, 36, 244));
+                        draw_rectangle_lines(banner_x, by, banner_w, bh_ban, 2.0, Color::from_rgba(88, 224, 148, 235));
+                        let info = format!(
+                            "En cours : {} - {inf_tag}A{} M{}/3{phase_tag} ({} P)",
+                            sum.starter.title(),
+                            sum.act,
+                            sum.round_in_act,
+                            sum.coins
+                        );
+                        let mut ifs = 14.0f32;
+                        while ifs > 10.0 && measure_text(&info, None, ifs as u16, 1.0).width > banner_w - 16.0 {
+                            ifs -= 1.0;
+                        }
+                        draw_text(&info, banner_x + 8.0, by + 18.0, ifs, Color::from_rgba(224, 250, 232, 255));
+                        let bg = 6.0;
+                        let rw = (banner_w - 16.0 - bg) * 0.62;
+                        let tw = (banner_w - 16.0 - bg) * 0.38;
+                        let b_res = Button::new(
+                            Rect::new(banner_x + 8.0, by + 24.0, rw, 26.0),
+                            "Reprendre",
+                            Color::from_rgba(32, 134, 82, 255),
+                        );
+                        let b_end = Button::new(
+                            Rect::new(banner_x + 8.0 + rw + bg, by + 24.0, tw, 26.0),
+                            "Terminer",
+                            Color::from_rgba(148, 46, 46, 255),
+                        );
+                        if b_res.draw_and_check() && !input_blocked {
+                            want_resume = true;
+                        }
+                        if b_end.draw_and_check() && !input_blocked {
+                            sounds.play_ui_click();
+                            modal = ActiveModal::Confirm(ConfirmAction::EndAscensionRun);
+                        }
+                        let ty = by + bh_ban + 6.0;
+                        let th = 42.0;
+                        let tip = draw_boss_trophy_strip(
+                            &assets,
+                            &meta,
+                            Rect::new(banner_x, ty, banner_w, th),
+                            true,
+                            !input_blocked,
+                        );
+                        if tip.is_some() {
+                            pending_tooltip = tip;
+                        }
+                        ty + th + 6.0
+                    } else if compact_as {
+                        let by = top_h + 5.0;
+                        let bh_ban = 44.0;
+                        let bg = 8.0;
+                        let res_w = (banner_w - bg) * 0.56;
+                        let strip_w = (banner_w - bg) * 0.44;
+                        draw_rectangle(banner_x, by, res_w, bh_ban, Color::from_rgba(20, 48, 36, 244));
+                        draw_rectangle_lines(banner_x, by, res_w, bh_ban, 2.0, Color::from_rgba(88, 224, 148, 235));
+                        let b_res_w = 88.0f32.min(res_w * 0.30);
+                        let b_end_w = 78.0f32.min(res_w * 0.27);
+                        let txt_w = (res_w - b_res_w - b_end_w - 22.0).max(40.0);
+                        let info = format!(
+                            "{inf_tag}A{} M{}/3{phase_tag} | {}P",
+                            sum.act, sum.round_in_act, sum.coins
+                        );
+                        let mut ifs = 14.0f32;
+                        while ifs > 10.0 && measure_text(&info, None, ifs as u16, 1.0).width > txt_w {
+                            ifs -= 1.0;
+                        }
+                        draw_text(&info, banner_x + 8.0, by + 27.0, ifs, Color::from_rgba(224, 250, 232, 255));
+                        let bx_end = banner_x + res_w - b_end_w - 6.0;
+                        let bx_res = bx_end - b_res_w - 5.0;
+                        let b_res = Button::new(
+                            Rect::new(bx_res, by + 8.0, b_res_w, bh_ban - 16.0),
+                            "Reprendre",
+                            Color::from_rgba(32, 134, 82, 255),
+                        );
+                        let b_end = Button::new(
+                            Rect::new(bx_end, by + 8.0, b_end_w, bh_ban - 16.0),
+                            "Terminer",
+                            Color::from_rgba(148, 46, 46, 255),
+                        );
+                        if b_res.draw_and_check() && !input_blocked {
+                            want_resume = true;
+                        }
+                        if b_end.draw_and_check() && !input_blocked {
+                            sounds.play_ui_click();
+                            modal = ActiveModal::Confirm(ConfirmAction::EndAscensionRun);
+                        }
+                        let tip = draw_boss_trophy_strip(
+                            &assets,
+                            &meta,
+                            Rect::new(banner_x + res_w + bg, by, strip_w, bh_ban),
+                            true,
+                            !input_blocked,
+                        );
+                        if tip.is_some() {
+                            pending_tooltip = tip;
+                        }
+                        by + bh_ban + 6.0
+                    } else {
+                        let by = top_h + 10.0;
+                        let bh_ban = 54.0;
+                        draw_rectangle(banner_x, by, banner_w, bh_ban, Color::from_rgba(20, 48, 36, 244));
+                        draw_rectangle_lines(banner_x, by, banner_w, bh_ban, 2.2, Color::from_rgba(88, 224, 148, 235));
+                        draw_text(
+                            "PARTIE EN COURS",
+                            banner_x + 16.0,
+                            by + 23.0,
+                            15.0,
+                            Color::from_rgba(128, 242, 174, 255),
+                        );
+                        let info = format!(
+                            "{}  -  {inf_tag}Acte {} Manche {}/3{phase_tag}  |  Score {}/{}  |  {} P",
+                            sum.starter.title(),
+                            sum.act,
+                            sum.round_in_act,
+                            sum.score,
+                            sum.target,
+                            sum.coins
+                        );
+                        draw_text(&info, banner_x + 16.0, by + 44.0, 18.0, Color::from_rgba(238, 248, 240, 255));
+                        let b_end = Button::new(
+                            Rect::new(banner_x + banner_w - 150.0, by + 9.0, 136.0, 36.0),
+                            "Terminer",
+                            Color::from_rgba(148, 46, 46, 255),
+                        );
+                        let b_res = Button::new(
+                            Rect::new(banner_x + banner_w - 318.0, by + 9.0, 156.0, 36.0),
+                            "Reprendre",
+                            Color::from_rgba(32, 134, 82, 255),
+                        );
+                        if b_res.draw_and_check() && !input_blocked {
+                            want_resume = true;
+                        }
+                        if b_end.draw_and_check() && !input_blocked {
+                            sounds.play_ui_click();
+                            modal = ActiveModal::Confirm(ConfirmAction::EndAscensionRun);
+                        }
+                        let ty = by + bh_ban + 8.0;
+                        let th = 48.0;
+                        let tip = draw_boss_trophy_strip(
+                            &assets,
+                            &meta,
+                            Rect::new(banner_x, ty, banner_w, th),
+                            false,
+                            !input_blocked,
+                        );
+                        if tip.is_some() {
+                            pending_tooltip = tip;
+                        }
+                        ty + th + 12.0
+                    }
+                } else {
+                    let by = top_h + if compact_as { 6.0 } else { 12.0 };
+                    let th = if portrait_as {
+                        42.0
+                    } else if compact_as {
+                        40.0
+                    } else {
+                        50.0
+                    };
+                    let tip = draw_boss_trophy_strip(
+                        &assets,
+                        &meta,
+                        Rect::new(banner_x, by, banner_w, th),
+                        compact_as,
+                        !input_blocked,
+                    );
+                    if tip.is_some() {
+                        pending_tooltip = tip;
+                    }
+                    by + th + if compact_as { 6.0 } else { 12.0 }
+                };
+
+                if want_resume {
+                    if let Some(saved) = save::load_active_run() {
+                        let (r, b, ab, next_st) = restore_saved_run(saved, &mut ui_rng);
+                        ascension = r;
+                        board = b;
+                        architect_board = ab;
+                        selected_hand = if ascension.starter == AscensionStarter::Architecte
+                            && !architect_board.hand.is_empty()
+                        {
+                            Some(0)
+                        } else {
+                            None
+                        };
+                        view_zoom = 1.0;
+                        view_pan = Vec2::ZERO;
+                        modal_grace = 0.0;
+                        selected = None;
+                        hint_pair = None;
+                        floating_texts.clear();
+                        flying_tokens.clear();
+                        particles.clear();
+                        shockwaves.clear();
+                        sounds.play_shuffle();
+                        state = next_st;
+                    } else {
+                        saved_run_summary = None;
+                        sounds.play_error();
+                    }
+                }
+
                 let card_w = ((sw - margin_x * 2.0 - gap_x * (cols - 1) as f32) / cols as f32).clamp(100.0, 380.0);
-                let footer_h = if compact_as { 64.0 } else { 98.0 };
-                let card_h = ((sh - top_h - footer_h - gap_y * (rows - 1) as f32) / rows as f32).clamp(78.0, 232.0);
+                let footer_h = if compact_as { 50.0 } else { 74.0 };
+                let min_ch = if compact_as && !portrait_as && sh < 340.0 {
+                    62.0
+                } else {
+                    78.0
+                };
+                let card_h = ((sh - start_y - footer_h - gap_y * (rows - 1) as f32) / rows as f32)
+                    .clamp(min_ch, 232.0);
                 let total_w = card_w * cols as f32 + gap_x * (cols - 1) as f32;
                 let start_x = (sw - total_w) * 0.5;
-                let start_y = top_h + if compact_as { 8.0 } else { 22.0 };
                 let (mx, my) = mouse_position();
                 let tight_s = card_h < 155.0;
 
@@ -4645,27 +5504,35 @@ async fn main() {
                         );
 
                         if hov && is_mouse_button_pressed(MouseButton::Left) {
-                            sounds.play_shuffle();
-                            ascension = AscensionRun::new(starter, &mut ui_rng, &meta);
-                            ascension.record_shop_discoveries(&mut meta);
-                            save::save_state(&settings, sounds.enabled, &meta);
-                            if starter == AscensionStarter::Architecte {
-                                architect_board =
-                                    ArchitectBoard::new(&ascension.bag, ui_rng.next_u64());
-                                selected_hand = Some(0);
+                            if saved_run_summary.is_some() {
+                                sounds.play_ui_click();
+                                modal = ActiveModal::Confirm(ConfirmAction::OverwriteWithStarter(
+                                    starter,
+                                ));
                             } else {
-                                board = new_ascension_board(&ascension, &mut ui_rng);
+                                state = start_new_ascension_run(
+                                    starter,
+                                    &mut ui_rng,
+                                    &mut meta,
+                                    &settings,
+                                    sounds.enabled,
+                                    &sounds,
+                                    &mut ascension,
+                                    &mut board,
+                                    &mut architect_board,
+                                    &mut saved_run_summary,
+                                    &mut selected_hand,
+                                    &mut view_zoom,
+                                    &mut view_pan,
+                                    &mut modal_grace,
+                                    &mut selected,
+                                    &mut hint_pair,
+                                    &mut floating_texts,
+                                    &mut flying_tokens,
+                                    &mut particles,
+                                    &mut shockwaves,
+                                );
                             }
-                            view_zoom = 1.0;
-                            view_pan = Vec2::ZERO;
-                            modal_grace = 0.0;
-                            selected = None;
-                            hint_pair = None;
-                            floating_texts.clear();
-                            flying_tokens.clear();
-                            particles.clear();
-                            shockwaves.clear();
-                            state = GameState::Ascension;
                         }
                     } else {
                         draw_centered_wrapped_text(
@@ -5855,12 +6722,33 @@ async fn main() {
                 // Personified Boss Portrait Panel on left flank (wide desktop) or compact HP banner (mobile/narrow)
                 if let Some(boss) = ascension.boss {
                     if show_boss_side {
-                        draw_boss_side_panel(&assets, boss, &ascension, top_h, bottom_h, t_now);
+                        draw_boss_side_panel(
+                            &assets,
+                            boss,
+                            &ascension,
+                            &meta,
+                            top_h,
+                            bottom_h,
+                            t_now,
+                        );
                     } else {
-                        let b_txt = if portrait_asc {
-                            format!("{} : {}", boss.persona_name(), boss.title())
+                        let boss_id = MetaProgress::boss_id(boss);
+                        let b_defeats = meta.boss_defeats(boss_id);
+                        let b_best = meta.boss_best_score(boss_id);
+                        let def_tag = if b_defeats > 0 {
+                            format!(" [x{b_defeats}]")
                         } else {
-                            format!("{} - {} : {}", boss.persona_name(), boss.title(), boss.description())
+                            String::new()
+                        };
+                        let b_txt = if portrait_asc {
+                            format!("{} : {}{def_tag}", boss.persona_name(), boss.title())
+                        } else {
+                            format!(
+                                "{} - {} : {}{def_tag}",
+                                boss.persona_name(),
+                                boss.title(),
+                                boss.description()
+                            )
                         };
                         let banner_w = (sw - spell_right_margin - 16.0).min(760.0);
                         let bx = 8.0;
@@ -5870,15 +6758,31 @@ async fn main() {
                         draw_rectangle(bx, by, banner_w, bh, Color::from_rgba(98, 22, 22, 242));
                         draw_rectangle_lines(bx, by, banner_w, bh, 2.0, boss.aura_color());
                         assets.draw_boss_emblem(
-                            MetaProgress::boss_id(boss),
+                            boss_id,
                             Rect::new(bx + 6.0, by + 2.0, bh - 4.0, bh - 4.0),
                             WHITE,
                         );
+                        if b_defeats > 0 {
+                            draw_star_5(
+                                bx + bh - 2.0,
+                                by + 8.0,
+                                6.0,
+                                2.7,
+                                Color::from_rgba(255, 220, 68, 255),
+                            );
+                        }
+                        let max_btxt_w = (banner_w - bh - 16.0).max(60.0);
+                        let mut bfs = if portrait_asc { 14.0f32 } else { 15.0f32 };
+                        while bfs > 10.0
+                            && measure_text(&b_txt, None, bfs as u16, 1.0).width > max_btxt_w
+                        {
+                            bfs -= 1.0;
+                        }
                         draw_text(
                             &b_txt,
                             bx + bh + 8.0,
                             by + bh * 0.56,
-                            if portrait_asc { 14.0 } else { 15.0 },
+                            bfs,
                             Color::from_rgba(255, 238, 212, 255),
                         );
                         // Inline Boss HP bar along bottom edge of strip
@@ -5896,11 +6800,16 @@ async fn main() {
                             },
                         );
                         if !input_blocked && b_rect.contains(Vec2::new(mx, my)) {
+                            let tip_sub = if b_defeats > 0 {
+                                format!("{} | Vaincu x{b_defeats} (Rec: {b_best})", boss.title())
+                            } else {
+                                boss.title().to_string()
+                            };
                             pending_tooltip = Some((
                                 bx + banner_w * 0.5,
                                 by + bh + 4.0,
                                 format!("{} - {}", boss.persona_name(), boss.persona_role()),
-                                boss.title().to_string(),
+                                tip_sub,
                                 format!("{}  {}", boss.description(), boss.taunt_intro()),
                                 boss.aura_color(),
                             ));
@@ -6184,8 +7093,12 @@ async fn main() {
                                 && !ascension.pending_win_celebration
                             {
                                 ascension.run_lost = true;
+                                ascension.loss_reason =
+                                    "Impasse - Grille Architecte bloquee".to_string();
                                 modal_grace = 0.75;
                                 sounds.play_error();
+                                save::clear_active_run();
+                                saved_run_summary = None;
                                 if !pending_unlock_recap.is_empty() && !recap_active {
                                     recap_active = true;
                                     recap_index = 0;
@@ -6193,6 +7106,13 @@ async fn main() {
                                     recap_grace = 0.55;
                                     recap_after_exit = None;
                                 }
+                            } else if !ascension.run_lost {
+                                saved_run_summary = persist_ascension_run(
+                                    save::SavedAscensionPhase::Playing,
+                                    &ascension,
+                                    &board,
+                                    &architect_board,
+                                );
                             }
                         }
                     }
@@ -6448,20 +7368,30 @@ async fn main() {
                                             sounds.play_pair_combo(mult as i32);
                                             selected = None;
                                             hint_pair = None;
-                                            if board.is_cleared()
-                                                && !ascension.level_won
-                                                && !ascension.pending_win_celebration
+                                            if let Some(reason) =
+                                                ascension.check_board_deadlock_reason(&board)
                                             {
                                                 ascension.run_lost = true;
+                                                ascension.loss_reason = reason.to_string();
                                                 modal_grace = 0.75;
                                                 sounds.play_error();
-                                                if !pending_unlock_recap.is_empty() && !recap_active {
+                                                save::clear_active_run();
+                                                saved_run_summary = None;
+                                                if !pending_unlock_recap.is_empty() && !recap_active
+                                                {
                                                     recap_active = true;
                                                     recap_index = 0;
                                                     recap_anim_t = 0.0;
                                                     recap_grace = 0.55;
                                                     recap_after_exit = None;
                                                 }
+                                            } else {
+                                                saved_run_summary = persist_ascension_run(
+                                                    save::SavedAscensionPhase::Playing,
+                                                    &ascension,
+                                                    &board,
+                                                    &architect_board,
+                                                );
                                             }
                                         } else {
                                             selected = Some(idx);
@@ -6659,6 +7589,56 @@ async fn main() {
                         collect_new_unlocks(&before_u, &meta, &mut pending_unlock_recap, &mut unlock_banner);
                         save::save_state(&settings, sounds.enabled, &meta);
                         floating_texts.push(FloatingText::new(cast_msg, sw * 0.5, sh * 0.34, sp.accent(), 28.0));
+                        if !is_architect {
+                            if let Some(reason) = ascension.check_board_deadlock_reason(&board) {
+                                ascension.run_lost = true;
+                                ascension.loss_reason = reason.to_string();
+                                modal_grace = 0.75;
+                                sounds.play_error();
+                                save::clear_active_run();
+                                saved_run_summary = None;
+                                if !pending_unlock_recap.is_empty() && !recap_active {
+                                    recap_active = true;
+                                    recap_index = 0;
+                                    recap_anim_t = 0.0;
+                                    recap_grace = 0.55;
+                                    recap_after_exit = None;
+                                }
+                            } else {
+                                saved_run_summary = persist_ascension_run(
+                                    save::SavedAscensionPhase::Playing,
+                                    &ascension,
+                                    &board,
+                                    &architect_board,
+                                );
+                            }
+                        } else if !ascension.run_lost {
+                            saved_run_summary = persist_ascension_run(
+                                save::SavedAscensionPhase::Playing,
+                                &ascension,
+                                &board,
+                                &architect_board,
+                            );
+                        }
+                    }
+                }
+
+                // Per-frame deadlock safety net (covers resumed or edge-case states)
+                if !is_architect && !input_blocked {
+                    if let Some(reason) = ascension.check_board_deadlock_reason(&board) {
+                        ascension.run_lost = true;
+                        ascension.loss_reason = reason.to_string();
+                        modal_grace = 0.75;
+                        sounds.play_error();
+                        save::clear_active_run();
+                        saved_run_summary = None;
+                        if !pending_unlock_recap.is_empty() && !recap_active {
+                            recap_active = true;
+                            recap_index = 0;
+                            recap_anim_t = 0.0;
+                            recap_grace = 0.55;
+                            recap_after_exit = None;
+                        }
                     }
                 }
 
@@ -6739,43 +7719,46 @@ async fn main() {
                 };
 
                 let asc_btns = if portrait_asc {
-                    let g = 8.0;
+                    let g = 6.0;
                     let x0 = 12.0;
-                    let w = (sw - 24.0 - g) * 0.5;
+                    let w = (sw - 24.0 - g * 2.0) / 3.0;
                     let y0 = sh - bottom_h + 8.0;
                     let h = 34.0;
                     draw_zoom_controls(12.0, y0 + h + 6.0, &mut view_zoom, &mut view_pan, !input_blocked && !is_architect);
-                    let w2 = (sw - 172.0 - g) * 0.5;
+                    let w2 = (sw - 168.0 - g) * 0.5;
                     [
                         Rect::new(x0, y0, w, h),
                         Rect::new(x0 + w + g, y0, w, h),
-                        Rect::new(158.0, y0 + h + 6.0, w2, h),
-                        Rect::new(158.0 + w2 + g, y0 + h + 6.0, w2, h),
+                        Rect::new(156.0, y0 + h + 6.0, w2, h),
+                        Rect::new(156.0 + w2 + g, y0 + h + 6.0, w2, h),
+                        Rect::new(x0 + (w + g) * 2.0, y0, w, h),
                     ]
                 } else if compact_asc {
                     let y0 = sh - bottom_h + 7.0;
                     draw_zoom_controls(10.0, y0, &mut view_zoom, &mut view_pan, !input_blocked && !is_architect);
-                    let gap = 8.0;
-                    let left_x = 158.0;
+                    let gap = 6.0;
+                    let left_x = 156.0;
                     let avail = sw - left_x - 10.0;
-                    let w = ((avail - gap * 3.0) / 4.0).clamp(62.0, 175.0);
+                    let w = ((avail - gap * 4.0) / 5.0).clamp(56.0, 160.0);
                     [
                         Rect::new(left_x, y0, w, 34.0),
                         Rect::new(left_x + w + gap, y0, w, 34.0),
                         Rect::new(left_x + (w + gap) * 2.0, y0, w, 34.0),
                         Rect::new(left_x + (w + gap) * 3.0, y0, w, 34.0),
+                        Rect::new(left_x + (w + gap) * 4.0, y0, w, 34.0),
                     ]
                 } else {
                     let by = sh - bottom_h + 11.0;
                     draw_zoom_controls(18.0, by + 8.0, &mut view_zoom, &mut view_pan, !input_blocked && !is_architect);
-                    let gap = 14.0;
-                    let btn_w = 190.0;
-                    let start_x = (sw - (btn_w * 4.0 + gap * 3.0)) * 0.5 + 48.0;
+                    let gap = 12.0;
+                    let btn_w = ((sw - 210.0 - gap * 4.0) / 5.0).clamp(112.0, 168.0);
+                    let start_x = (sw - (btn_w * 5.0 + gap * 4.0)) * 0.5 + 64.0;
                     [
                         Rect::new(start_x, by, btn_w, 50.0),
                         Rect::new(start_x + btn_w + gap, by, btn_w, 50.0),
                         Rect::new(start_x + (btn_w + gap) * 2.0, by, btn_w, 50.0),
                         Rect::new(start_x + (btn_w + gap) * 3.0, by, btn_w, 50.0),
+                        Rect::new(start_x + (btn_w + gap) * 4.0, by, btn_w, 50.0),
                     ]
                 };
 
@@ -6811,18 +7794,33 @@ async fn main() {
                     if is_architect {
                         architect_board.clear_grid_for_shuffle(ui_rng.next_u64());
                     } else {
-                        board.shuffle_remaining();
+                        board.shuffle_remaining_ext(mirror_on, vortex_on, jokers_disabled);
                         selected = None;
                         hint_pair = None;
                     }
+                    saved_run_summary = persist_ascension_run(
+                        save::SavedAscensionPhase::Playing,
+                        &ascension,
+                        &board,
+                        &architect_board,
+                    );
                 }
 
                 draw_radio_button(asc_btns[2], &mut sounds, !input_blocked);
 
-                let mut b_menu = Button::new(asc_btns[3], "Menu", Color::from_rgba(104, 52, 52, 255));
+                let mut b_menu = Button::new(asc_btns[3], "Menu", Color::from_rgba(48, 82, 98, 255));
                 b_menu.enabled = !input_blocked;
                 if b_menu.draw_and_check() {
                     sounds.play_ui_click();
+                    if !ascension.run_lost {
+                        saved_run_summary = persist_ascension_run(
+                            save::SavedAscensionPhase::Playing,
+                            &ascension,
+                            &board,
+                            &architect_board,
+                        );
+                        unlock_banner = Some(("Partie sauvegardee !".to_string(), 2.2));
+                    }
                     if !pending_unlock_recap.is_empty() {
                         recap_active = true;
                         recap_index = 0;
@@ -6832,6 +7830,13 @@ async fn main() {
                     } else {
                         state = GameState::Menu;
                     }
+                }
+
+                let mut b_end = Button::new(asc_btns[4], "Terminer", Color::from_rgba(148, 46, 46, 255));
+                b_end.enabled = !input_blocked;
+                if b_end.draw_and_check() {
+                    sounds.play_ui_click();
+                    modal = ActiveModal::Confirm(ConfirmAction::EndAscensionRun);
                 }
 
                 if ascension.run_complete_modal && !input_blocked {
@@ -6888,10 +7893,19 @@ async fn main() {
                         ascension.endless_mode = true;
                         ascension.run_complete_modal = false;
                         ascension.record_shop_discoveries(&mut meta);
+                        save::save_state(&settings, sounds.enabled, &meta);
+                        saved_run_summary = persist_ascension_run(
+                            save::SavedAscensionPhase::Shop,
+                            &ascension,
+                            &board,
+                            &architect_board,
+                        );
                         state = GameState::Shop;
                     }
                     if menu_btn.draw_and_check() {
                         sounds.play_ui_click();
+                        save::clear_active_run();
+                        saved_run_summary = None;
                         state = GameState::Menu;
                     }
                 } else if ascension.level_won && !input_blocked {
@@ -6945,7 +7959,7 @@ async fn main() {
                     let mut menu_btn = Button::new(
                         Rect::new(bx + bw + gap_b, my_box + mh - 68.0, bw, 50.0),
                         "Menu",
-                        Color::from_rgba(104, 52, 52, 255),
+                        Color::from_rgba(48, 82, 98, 255),
                     );
                     shop_btn.enabled = modal_grace <= 0.0;
                     menu_btn.enabled = modal_grace <= 0.0;
@@ -6953,25 +7967,43 @@ async fn main() {
                         sounds.play_ui_click();
                         ascension.record_shop_discoveries(&mut meta);
                         save::save_state(&settings, sounds.enabled, &meta);
+                        saved_run_summary = persist_ascension_run(
+                            save::SavedAscensionPhase::Shop,
+                            &ascension,
+                            &board,
+                            &architect_board,
+                        );
                         state = GameState::Shop;
                     }
                     if menu_btn.draw_and_check() {
                         sounds.play_ui_click();
+                        saved_run_summary = persist_ascension_run(
+                            save::SavedAscensionPhase::Playing,
+                            &ascension,
+                            &board,
+                            &architect_board,
+                        );
+                        unlock_banner = Some(("Partie sauvegardee !".to_string(), 2.2));
                         state = GameState::Menu;
                     }
                 } else if ascension.run_lost && !input_blocked {
-                    let mw = (sw - 24.0).min(640.0);
+                    let mw = (sw - 24.0).min(660.0);
                     let my_box = (sh - 206.0) * 0.5;
                     let mx_box = (sw - mw) * 0.5;
                     draw_rectangle(mx_box, my_box, mw, 206.0, Color::from_rgba(38, 18, 18, 245));
                     draw_rectangle_lines(mx_box, my_box, mw, 206.0, 3.5, Color::from_rgba(220, 86, 76, 255));
+                    let reason = if ascension.loss_reason.is_empty() {
+                        "Score insuffisant"
+                    } else {
+                        ascension.loss_reason.as_str()
+                    };
                     draw_centered_wrapped_text(
-                        "Fin de partie - Score insuffisant",
+                        &format!("Fin de partie - {reason}"),
                         sw * 0.5,
                         my_box + 56.0,
                         mw - 32.0,
-                        if mw < 420.0 { 22.0 } else { 30.0 },
-                        32.0,
+                        if mw < 420.0 { 20.0 } else { 28.0 },
+                        30.0,
                         Color::from_rgba(255, 190, 180, 255),
                     );
 
@@ -7005,7 +8037,7 @@ async fn main() {
                     && !ascension.run_lost
                 {
                     let msg = if shuffle_tax > 0 && ascension.coins < shuffle_tax {
-                        "Aucune paire libre et pas assez de pieces !"
+                        "Aucune paire libre - Utilisez un Sort !"
                     } else {
                         "Aucune paire libre - Cliquez sur Melanger !"
                     };
@@ -7066,7 +8098,7 @@ async fn main() {
                     let b_coll = Button::new(Rect::new(x_c, 8.0, bw, bh), "Cod.", Color::from_rgba(108, 62, 128, 255));
                     let b_info = Button::new(Rect::new(x_i, 8.0, bw, bh), "Fam.", Color::from_rgba(42, 86, 108, 255));
                     let b_set = Button::new(Rect::new(x_s, 8.0, bw, bh), "Par.", Color::from_rgba(88, 78, 54, 255));
-                    let b_menu = Button::new(Rect::new(x_m, 8.0, bw, bh), "Menu", Color::from_rgba(104, 52, 52, 255));
+                    let b_menu = Button::new(Rect::new(x_m, 8.0, bw, bh), "Menu", Color::from_rgba(48, 82, 98, 255));
                     if b_coll.draw_and_check() && !input_blocked {
                         sounds.play_ui_click();
                         selected_collection_item = None;
@@ -7083,6 +8115,13 @@ async fn main() {
                     }
                     if b_menu.draw_and_check() && !input_blocked {
                         sounds.play_ui_click();
+                        saved_run_summary = persist_ascension_run(
+                            save::SavedAscensionPhase::Shop,
+                            &ascension,
+                            &board,
+                            &architect_board,
+                        );
+                        unlock_banner = Some(("Partie sauvegardee !".to_string(), 2.2));
                         if !pending_unlock_recap.is_empty() {
                             recap_active = true;
                             recap_index = 0;
@@ -7167,7 +8206,7 @@ async fn main() {
                     let b_coll = Button::new(Rect::new(x_c, by, w_btn, bh), "Cod.", Color::from_rgba(108, 62, 128, 255));
                     let b_info = Button::new(Rect::new(x_i, by, w_btn, bh), "Fam.", Color::from_rgba(42, 86, 108, 255));
                     let b_set = Button::new(Rect::new(x_s, by, w_btn, bh), if sw < 760.0 { "Par." } else { "Param." }, Color::from_rgba(88, 78, 54, 255));
-                    let b_menu = Button::new(Rect::new(x_m, by, w_btn, bh), "Menu", Color::from_rgba(104, 52, 52, 255));
+                    let b_menu = Button::new(Rect::new(x_m, by, w_btn, bh), "Menu", Color::from_rgba(48, 82, 98, 255));
                     if b_coll.draw_and_check() && !input_blocked {
                         sounds.play_ui_click();
                         selected_collection_item = None;
@@ -7184,6 +8223,13 @@ async fn main() {
                     }
                     if b_menu.draw_and_check() && !input_blocked {
                         sounds.play_ui_click();
+                        saved_run_summary = persist_ascension_run(
+                            save::SavedAscensionPhase::Shop,
+                            &ascension,
+                            &board,
+                            &architect_board,
+                        );
+                        unlock_banner = Some(("Partie sauvegardee !".to_string(), 2.2));
                         if !pending_unlock_recap.is_empty() {
                             recap_active = true;
                             recap_index = 0;
@@ -7214,7 +8260,7 @@ async fn main() {
                     let b_coll = Button::new(Rect::new(x_c, by, w_c, bh), "Collection", Color::from_rgba(108, 62, 128, 255));
                     let b_info = Button::new(Rect::new(x_i, by, w_i, bh), "Familles", Color::from_rgba(42, 86, 108, 255));
                     let b_set = Button::new(Rect::new(x_s, by, w_s, bh), "Parametres", Color::from_rgba(88, 78, 54, 255));
-                    let b_menu = Button::new(Rect::new(x_m, by, w_m, bh), "Menu", Color::from_rgba(104, 52, 52, 255));
+                    let b_menu = Button::new(Rect::new(x_m, by, w_m, bh), "Menu", Color::from_rgba(48, 82, 98, 255));
                     if b_coll.draw_and_check() && !input_blocked {
                         sounds.play_ui_click();
                         selected_collection_item = None;
@@ -7231,6 +8277,13 @@ async fn main() {
                     }
                     if b_menu.draw_and_check() && !input_blocked {
                         sounds.play_ui_click();
+                        saved_run_summary = persist_ascension_run(
+                            save::SavedAscensionPhase::Shop,
+                            &ascension,
+                            &board,
+                            &architect_board,
+                        );
+                        unlock_banner = Some(("Partie sauvegardee !".to_string(), 2.2));
                         if !pending_unlock_recap.is_empty() {
                             recap_active = true;
                             recap_index = 0;
@@ -7247,12 +8300,21 @@ async fn main() {
                 let max_sp = ascension.max_spell_slots();
                 let (tray_x, sp_tray_x, tray_y, tray_tw, tray_th, tray_gap, cards_top) = if portrait_sh {
                     // Compact boss line + clickable Sac button + unified auto-fitted Power & Spells trays
+                    let up_id = MetaProgress::boss_id(ascension.upcoming_boss);
+                    let up_def = meta.boss_defeats(up_id);
                     assets.draw_boss_emblem(
-                        MetaProgress::boss_id(ascension.upcoming_boss),
+                        up_id,
                         Rect::new(10.0, top_h + 4.0, 26.0, 26.0),
                         WHITE,
                     );
-                    let boss_lbl = format!("Boss A{}: {}", ascension.act, ascension.upcoming_boss.persona_name());
+                    if up_def > 0 {
+                        draw_star_5(34.0, top_h + 8.0, 5.5, 2.5, Color::from_rgba(255, 220, 68, 255));
+                    }
+                    let boss_lbl = if up_def > 0 {
+                        format!("Boss A{}: {} [x{up_def}]", ascension.act, ascension.upcoming_boss.persona_name())
+                    } else {
+                        format!("Boss A{}: {}", ascension.act, ascension.upcoming_boss.persona_name())
+                    };
                     let max_lbl_w = (sw - 122.0).max(100.0);
                     let mut bl_fs = 14.0f32;
                     while bl_fs > 11.0 && measure_text(&boss_lbl, None, bl_fs as u16, 1.0).width > max_lbl_w {
@@ -7288,12 +8350,21 @@ async fn main() {
                     let sell_h = if tw < 38.0 { 24.0 } else { 28.0 };
                     (tx, tx + power_exact_w + 10.0, ty, tw, th, gap, ty + th + sell_h + 6.0)
                 } else if compact_sh {
+                    let up_id = MetaProgress::boss_id(ascension.upcoming_boss);
+                    let up_def = meta.boss_defeats(up_id);
                     assets.draw_boss_emblem(
-                        MetaProgress::boss_id(ascension.upcoming_boss),
+                        up_id,
                         Rect::new(10.0, top_h + 8.0, 32.0, 32.0),
                         WHITE,
                     );
-                    let boss_lbl = format!("Boss A{}: {}", ascension.act, ascension.upcoming_boss.persona_name());
+                    if up_def > 0 {
+                        draw_star_5(39.0, top_h + 12.0, 6.2, 2.8, Color::from_rgba(255, 220, 68, 255));
+                    }
+                    let boss_lbl = if up_def > 0 {
+                        format!("Boss A{}: {} [x{up_def}]", ascension.act, ascension.upcoming_boss.persona_name())
+                    } else {
+                        format!("Boss A{}: {}", ascension.act, ascension.upcoming_boss.persona_name())
+                    };
                     let mut bl_fs = 14.0f32;
                     while bl_fs > 11.0 && measure_text(&boss_lbl, None, bl_fs as u16, 1.0).width > 186.0 {
                         bl_fs -= 1.0;
@@ -7339,17 +8410,33 @@ async fn main() {
                         selected_workshop_digit = None;
                         modal = ActiveModal::BagWorkshop;
                     }
-                    let boss_preview = format!(
-                        "Boss (Acte {}) : {} ({})",
-                        ascension.act,
-                        ascension.upcoming_boss.persona_name(),
-                        ascension.upcoming_boss.description()
-                    );
+                    let up_id = MetaProgress::boss_id(ascension.upcoming_boss);
+                    let up_def = meta.boss_defeats(up_id);
+                    let up_best = meta.boss_best_score(up_id);
+                    let boss_preview = if up_def > 0 {
+                        format!(
+                            "Boss (Acte {}) : {} [x{up_def}, Rec {}] ({})",
+                            ascension.act,
+                            ascension.upcoming_boss.persona_name(),
+                            format_compact_score(up_best),
+                            ascension.upcoming_boss.description()
+                        )
+                    } else {
+                        format!(
+                            "Boss (Acte {}) : {} ({})",
+                            ascension.act,
+                            ascension.upcoming_boss.persona_name(),
+                            ascension.upcoming_boss.description()
+                        )
+                    };
                     assets.draw_boss_emblem(
-                        MetaProgress::boss_id(ascension.upcoming_boss),
+                        up_id,
                         Rect::new(22.0, top_h + 14.0, 48.0, 48.0),
                         WHITE,
                     );
+                    if up_def > 0 {
+                        draw_star_5(66.0, top_h + 19.0, 8.2, 3.8, Color::from_rgba(255, 220, 68, 255));
+                    }
                     draw_wrapped_text(
                         &boss_preview,
                         80.0,
@@ -7406,6 +8493,12 @@ async fn main() {
                     meta.best_coins = meta.best_coins.max(ascension.coins);
                     collect_new_unlocks(&before_u, &meta, &mut pending_unlock_recap, &mut unlock_banner);
                     save::save_state(&settings, sounds.enabled, &meta);
+                    saved_run_summary = persist_ascension_run(
+                        save::SavedAscensionPhase::Shop,
+                        &ascension,
+                        &board,
+                        &architect_board,
+                    );
                 }
 
                 let (bh, bottom_margin, bottom_pad) = if portrait_sh {
@@ -7478,17 +8571,28 @@ async fn main() {
                     if ascension.purchase_shop_item(i, &mut ui_rng) {
                         sounds.play_shop_buy();
                         save::save_state(&settings, sounds.enabled, &meta);
+                        saved_run_summary = persist_ascension_run(
+                            save::SavedAscensionPhase::Shop,
+                            &ascension,
+                            &board,
+                            &architect_board,
+                        );
                     }
                 }
 
-                let gap = if compact_sh { 10.0 } else { 18.0 };
-                let bw = ((sw - 28.0 - gap * 2.0) / 3.0).min(230.0);
-                let bx = (sw - (bw * 3.0 + gap * 2.0)) * 0.5;
+                let gap = if compact_sh { 6.0 } else { 14.0 };
+                let bw = ((sw - 20.0 - gap * 3.0) / 4.0).clamp(62.0, 210.0);
+                let bx = (sw - (bw * 4.0 + gap * 3.0)) * 0.5;
                 let by = sh - bh - bottom_margin;
 
+                let reroll_lbl = if portrait_sh {
+                    format!("Rel. ({} P)", ascension.reroll_cost)
+                } else {
+                    format!("Relancer ({} P)", ascension.reroll_cost)
+                };
                 let mut reroll_btn = Button::new(
                     Rect::new(bx, by, bw, bh),
-                    format!("Relancer ({} P)", ascension.reroll_cost),
+                    reroll_lbl,
                     Color::from_rgba(128, 92, 36, 255),
                 );
                 reroll_btn.enabled = !input_blocked && ascension.coins >= ascension.reroll_cost;
@@ -7498,10 +8602,27 @@ async fn main() {
                     ascension.refresh_shop_items(&mut ui_rng, &meta);
                     ascension.record_shop_discoveries(&mut meta);
                     save::save_state(&settings, sounds.enabled, &meta);
+                    saved_run_summary = persist_ascension_run(
+                        save::SavedAscensionPhase::Shop,
+                        &ascension,
+                        &board,
+                        &architect_board,
+                    );
                     sounds.play_shuffle();
                 }
 
                 draw_radio_button(Rect::new(bx + bw + gap, by, bw, bh), &mut sounds, !input_blocked);
+
+                let mut end_btn = Button::new(
+                    Rect::new(bx + (bw + gap) * 2.0, by, bw, bh),
+                    "Terminer",
+                    Color::from_rgba(148, 46, 46, 255),
+                );
+                end_btn.enabled = !input_blocked;
+                if end_btn.draw_and_check() {
+                    sounds.play_ui_click();
+                    modal = ActiveModal::Confirm(ConfirmAction::EndAscensionRun);
+                }
 
                 let next_lbl = if ascension.round_in_act == 2 {
                     "BOSS !"
@@ -7509,7 +8630,7 @@ async fn main() {
                     "Suivant"
                 };
                 let mut next_btn = Button::new(
-                    Rect::new(bx + (bw + gap) * 2.0, by, bw, bh),
+                    Rect::new(bx + (bw + gap) * 3.0, by, bw, bh),
                     if compact_sh { next_lbl } else if ascension.round_in_act == 2 { "Affronter le BOSS !" } else { "Manche suivante" },
                     if ascension.round_in_act == 2 {
                         Color::from_rgba(164, 48, 46, 255)
@@ -7530,6 +8651,12 @@ async fn main() {
                     } else {
                         board = new_ascension_board(&ascension, &mut ui_rng);
                     }
+                    saved_run_summary = persist_ascension_run(
+                        save::SavedAscensionPhase::Playing,
+                        &ascension,
+                        &board,
+                        &architect_board,
+                    );
                     view_zoom = 1.0;
                     view_pan = Vec2::ZERO;
                     modal_grace = 0.0;
@@ -7679,12 +8806,65 @@ async fn main() {
                         selected_workshop_digit = None;
                         sounds.play_shop_buy();
                         save::save_state(&settings, sounds.enabled, &meta);
+                        if state == GameState::Shop {
+                            saved_run_summary = persist_ascension_run(
+                                save::SavedAscensionPhase::Shop,
+                                &ascension,
+                                &board,
+                                &architect_board,
+                            );
+                        }
                     }
                 }
                 if w_act.closed {
                     sounds.play_ui_click();
                     selected_workshop_digit = None;
                     modal = ActiveModal::None;
+                }
+            }
+            ActiveModal::Confirm(action) => {
+                let (confirmed, cancelled) = draw_confirm_modal(action);
+                if cancelled {
+                    sounds.play_ui_click();
+                    modal = ActiveModal::None;
+                } else if confirmed {
+                    modal = ActiveModal::None;
+                    match action {
+                        ConfirmAction::EndAscensionRun => {
+                            sounds.play_error();
+                            save::clear_active_run();
+                            saved_run_summary = None;
+                            ascension.run_lost = false;
+                            ascension.loss_reason.clear();
+                            if matches!(state, GameState::Ascension | GameState::Shop) {
+                                state = GameState::Menu;
+                            }
+                        }
+                        ConfirmAction::OverwriteWithStarter(starter) => {
+                            state = start_new_ascension_run(
+                                starter,
+                                &mut ui_rng,
+                                &mut meta,
+                                &settings,
+                                sounds.enabled,
+                                &sounds,
+                                &mut ascension,
+                                &mut board,
+                                &mut architect_board,
+                                &mut saved_run_summary,
+                                &mut selected_hand,
+                                &mut view_zoom,
+                                &mut view_pan,
+                                &mut modal_grace,
+                                &mut selected,
+                                &mut hint_pair,
+                                &mut floating_texts,
+                                &mut flying_tokens,
+                                &mut particles,
+                                &mut shockwaves,
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -7852,6 +9032,77 @@ mod balance_tests {
         assert_eq!(run.bag.pairs.len(), 26);
         assert!(run.bag.digit_pair_counts()[8] >= before_9);
         assert!(run.bag.digit_pair_counts()[2] <= before_3);
+    }
+
+    #[test]
+    fn deadlock_detection_handles_orphans_spells_and_tax() {
+        let mut rng = Rng::new(4242);
+        let meta = MetaProgress::default();
+        let make_board = |tiles: Vec<board::BoardTile>| Board::from_saved_tiles(tiles, 99);
+
+        // 2 unmatchable orphan tiles without rescue spell -> deadlock
+        let orphan_board = make_board(vec![
+            board::BoardTile {
+                pos: board::TilePos { x: 0, y: 0, z: 0 },
+                kind: TileKind::Bamboo(1),
+                material: TileMaterial::Normal,
+                active: true,
+            },
+            board::BoardTile {
+                pos: board::TilePos { x: 4, y: 0, z: 0 },
+                kind: TileKind::Circle(9),
+                material: TileMaterial::Normal,
+                active: true,
+            },
+        ]);
+        let mut run = AscensionRun::new(AscensionStarter::Equilibre, &mut rng, &meta);
+        run.spells.clear();
+        assert!(run.check_board_deadlock_reason(&orphan_board).is_some());
+
+        // Same orphan board with MasqueArcane (jokers enabled) -> rescuable
+        run.spells.push(SpellKind::MasqueArcane);
+        assert_eq!(run.check_board_deadlock_reason(&orphan_board), None);
+
+        // Same with OeilDeVerite (disables jokers) and no BriseBoss -> deadlock
+        run.boss = Some(BossKind::OeilDeVerite);
+        assert!(run.check_board_deadlock_reason(&orphan_board).is_some());
+
+        // Adding BriseBoss rescues MasqueArcane vs OeilDeVerite
+        run.spells.push(SpellKind::BriseBoss);
+        assert_eq!(run.check_board_deadlock_reason(&orphan_board), None);
+
+        // 1 remaining tile -> always deadlock
+        let single_board = make_board(vec![board::BoardTile {
+            pos: board::TilePos { x: 0, y: 0, z: 0 },
+            kind: TileKind::Bamboo(5),
+            material: TileMaterial::Normal,
+            active: true,
+        }]);
+        run.boss = None;
+        run.spells = vec![SpellKind::MasqueArcane];
+        assert!(run.check_board_deadlock_reason(&single_board).is_some());
+
+        // Blocked pair with TaxeImperiale: coins < 3 (no rescue) -> deadlock; coins >= 3 -> rescuable
+        let blocked_board = make_board(vec![
+            board::BoardTile {
+                pos: board::TilePos { x: 2, y: 0, z: 0 },
+                kind: TileKind::Bamboo(3),
+                material: TileMaterial::Normal,
+                active: true,
+            },
+            board::BoardTile {
+                pos: board::TilePos { x: 2, y: 0, z: 1 },
+                kind: TileKind::Bamboo(3),
+                material: TileMaterial::Normal,
+                active: true,
+            },
+        ]);
+        run.boss = Some(BossKind::TaxeImperiale);
+        run.spells.clear();
+        run.coins = 1;
+        assert!(run.check_board_deadlock_reason(&blocked_board).is_some());
+        run.coins = 3;
+        assert_eq!(run.check_board_deadlock_reason(&blocked_board), None);
     }
 }
 

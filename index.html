@@ -198,46 +198,6 @@
             const text = window.__mahjatroPendingImport;
             if (text === null || text === undefined) return 0;
             window.__mahjatroPendingImport = null;
-
-    // Neutralize extreme Android global display zoom while preserving sharp DPR rendering
-    // and matching miniquad's startup-cached dpi_scale.
-    const STARTUP_DPI = Math.min(Math.max(window.devicePixelRatio || 1, 1), 2.0);
-    function computeLogicalZoom(cssW, cssH) {
-      if (cssW <= 0 || cssH <= 0) return 1.0;
-      const isPortrait = cssH > cssW * 1.05;
-      const z = isPortrait
-        ? Math.max(1.0, 390 / cssW, 680 / cssH)
-        : Math.max(1.0, 740 / cssW, 380 / cssH);
-      return Math.min(z, 1.85);
-    }
-    function effectiveDpiScale() {
-      return window.high_dpi ? STARTUP_DPI : 1;
-    }
-    function syncCanvasSize(el, cb) {
-      const rect = el.getBoundingClientRect();
-      const cssW = Math.max(1, Math.round(rect.width || el.clientWidth || window.innerWidth));
-      const cssH = Math.max(1, Math.round(rect.height || el.clientHeight || window.innerHeight));
-      const d = effectiveDpiScale();
-      const z = computeLogicalZoom(cssW, cssH);
-      const n = Math.max(1, Math.round(cssW * z * d));
-      const s = Math.max(1, Math.round(cssH * z * d));
-      if (el.width !== n || el.height !== s) {
-        el.width = n;
-        el.height = s;
-        if (cb != null) cb(n, s);
-      }
-    }
-    window.dpi_scale = effectiveDpiScale;
-    window.resize = syncCanvasSize;
-    window.mouse_relative_position = function (clientX, clientY) {
-      const rect = canvas.getBoundingClientRect();
-      const scaleX = rect.width > 0 ? canvas.width / rect.width : effectiveDpiScale();
-      const scaleY = rect.height > 0 ? canvas.height / rect.height : effectiveDpiScale();
-      return {
-        x: (clientX - rect.left) * scaleX,
-        y: (clientY - rect.top) * scaleY,
-      };
-    };
             const bytes = new TextEncoder().encode(text);
             const n = Math.min(bytes.length, max_len);
             new Uint8Array(wasm_memory.buffer, ptr, n).set(bytes.subarray(0, n));
@@ -245,6 +205,35 @@
           } catch (e) {
             console.warn("Mahjatro take imported error:", e);
             return 0;
+          }
+        };
+        importObject.env.mahjatro_save_run = function (ptr, len) {
+          try {
+            const bytes = new Uint8Array(wasm_memory.buffer, ptr, len);
+            const text = new TextDecoder("utf-8").decode(bytes);
+            localStorage.setItem("mahjatro_ascension_run_v1", text);
+          } catch (e) {
+            console.warn("Mahjatro save run error:", e);
+          }
+        };
+        importObject.env.mahjatro_load_run = function (ptr, max_len) {
+          try {
+            const text = localStorage.getItem("mahjatro_ascension_run_v1");
+            if (!text) return 0;
+            const bytes = new TextEncoder().encode(text);
+            const n = Math.min(bytes.length, max_len);
+            new Uint8Array(wasm_memory.buffer, ptr, n).set(bytes.subarray(0, n));
+            return n;
+          } catch (e) {
+            console.warn("Mahjatro load run error:", e);
+            return 0;
+          }
+        };
+        importObject.env.mahjatro_clear_run = function () {
+          try {
+            localStorage.removeItem("mahjatro_ascension_run_v1");
+          } catch (e) {
+            console.warn("Mahjatro clear run error:", e);
           }
         };
         importObject.env.mahjatro_device_info = function () {

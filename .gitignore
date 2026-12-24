@@ -1,6 +1,7 @@
 /target
 /dist
 /.mahjatro_save
+/.mahjatro_run
 mahjatro_sauvegarde.txt
 .DS_Store
 *.swp

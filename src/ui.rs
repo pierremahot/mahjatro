@@ -217,8 +217,8 @@ impl Button {
         );
 
         let mut fs = (self.rect.h * 0.54).clamp(18.0, 30.0);
-        while fs > 14.0
-            && measure_text(&self.label, None, fs as u16, 1.0).width > self.rect.w - 14.0
+        while fs > 11.0
+            && measure_text(&self.label, None, fs as u16, 1.0).width > self.rect.w - 8.0
         {
             fs -= 1.0;
         }
@@ -507,6 +507,32 @@ pub fn format_duration(secs: u32) -> String {
     let m = secs / 60;
     let s = secs % 60;
     format!("{m:02}:{s:02}")
+}
+
+/// Formats a score concisely for compact badges (`4250`, `12.4k`, `1.2M`).
+pub fn format_compact_score(score: i64) -> String {
+    if score >= 1_000_000 {
+        format!("{:.1}M", score as f64 / 1_000_000.0)
+    } else if score >= 10_000 {
+        format!("{:.1}k", score as f64 / 1_000.0)
+    } else {
+        format!("{score}")
+    }
+}
+
+/// Draws a crisp 5-point vector star centered at `(cx, cy)` without relying on font glyphs.
+pub fn draw_star_5(cx: f32, cy: f32, outer_r: f32, inner_r: f32, color: Color) {
+    let center = Vec2::new(cx, cy);
+    let mut pts = [Vec2::ZERO; 10];
+    for i in 0..10 {
+        let angle = -std::f32::consts::FRAC_PI_2 + i as f32 * (std::f32::consts::PI / 5.0);
+        let r = if i % 2 == 0 { outer_r } else { inner_r };
+        pts[i] = Vec2::new(cx + angle.cos() * r, cy + angle.sin() * r);
+    }
+    for i in 0..10 {
+        let next = (i + 1) % 10;
+        draw_triangle(center, pts[i], pts[next], color);
+    }
 }
 
 /// Rarity classification for Talismans, Rule Seals, and Special Tiles.
@@ -2269,6 +2295,8 @@ pub struct MetaProgress {
     pub total_gold_pairs: usize,
     pub best_jade_held: usize,
     pub total_bosses_defeated: usize,
+    pub boss_defeat_counts: [usize; 6],
+    pub boss_best_scores: [i64; 6],
     pub seen_talismans: Vec<TalismanKind>,
     pub seen_seals: Vec<RuleSealKind>,
     pub seen_spells: Vec<SpellKind>,
@@ -2299,6 +2327,8 @@ impl Default for MetaProgress {
             total_gold_pairs: 0,
             best_jade_held: 0,
             total_bosses_defeated: 0,
+            boss_defeat_counts: [0; 6],
+            boss_best_scores: [0; 6],
             seen_talismans: Vec::new(),
             seen_seals: Vec::new(),
             seen_spells: Vec::new(),
@@ -2342,6 +2372,28 @@ impl MetaProgress {
         if !self.seen_boss_ids.contains(&id) {
             self.seen_boss_ids.push(id);
         }
+    }
+
+    pub fn record_boss_defeat(&mut self, boss: BossKind, score: i64) {
+        let id = Self::boss_id(boss) as usize;
+        self.total_bosses_defeated += 1;
+        if id < 6 {
+            self.boss_defeat_counts[id] += 1;
+            self.boss_best_scores[id] = self.boss_best_scores[id].max(score);
+        }
+        self.mark_boss(boss);
+    }
+
+    pub fn boss_defeats(&self, id: u8) -> usize {
+        self.boss_defeat_counts.get(id as usize).copied().unwrap_or(0)
+    }
+
+    pub fn boss_best_score(&self, id: u8) -> i64 {
+        self.boss_best_scores.get(id as usize).copied().unwrap_or(0)
+    }
+
+    pub fn unique_bosses_defeated(&self) -> usize {
+        self.boss_defeat_counts.iter().filter(|&&n| n > 0).count()
     }
 
     pub fn has_boss(&self, id: u8) -> bool {
@@ -4893,12 +4945,15 @@ pub fn draw_collection_modal(
             let rows = bosses.len().div_ceil(cols);
             let gap = if narrow_tabs || compact_h { 8.0 } else { 14.0 };
             let cw = (inner_w - gap * (cols - 1) as f32) / cols as f32;
-            let ch = ((content_h - 12.0 - gap * (rows - 1) as f32) / rows as f32).clamp(86.0, 200.0);
+            let ch = ((content_h - 12.0 - gap * (rows - 1) as f32) / rows as f32).clamp(86.0, 210.0);
             for (i, &(id, name, role, desc)) in bosses.iter().enumerate() {
                 let r = i / cols;
                 let c = i % cols;
                 let rect = Rect::new(inner_x + c as f32 * (cw + gap), content_top + 8.0 + r as f32 * (ch + gap), cw, ch);
                 let seen = meta.has_boss(id);
+                let defeats = meta.boss_defeats(id);
+                let best = meta.boss_best_score(id);
+                let compact_card = cw < 240.0 || ch < 135.0;
                 let hov = !detail_open && rect.contains(Vec2::new(mx, my));
                 draw_rectangle(
                     rect.x,
@@ -4907,17 +4962,103 @@ pub fn draw_collection_modal(
                     rect.h,
                     if seen { Color::from_rgba(48, 24, 24, 248) } else { Color::from_rgba(24, 28, 26, 230) },
                 );
-                draw_rectangle(rect.x, rect.y, rect.w, 8.0, if seen { Color::from_rgba(208, 62, 52, 255) } else { Color::from_rgba(76, 80, 78, 255) });
-                draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, if hov { 3.0 } else { 1.6 }, if hov { Color::from_rgba(255, 218, 92, 255) } else { Color::from_rgba(164, 118, 108, 190) });
+                draw_rectangle(
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    8.0,
+                    if defeats > 0 {
+                        Color::from_rgba(232, 184, 52, 255)
+                    } else if seen {
+                        Color::from_rgba(208, 62, 52, 255)
+                    } else {
+                        Color::from_rgba(76, 80, 78, 255)
+                    },
+                );
+                draw_rectangle_lines(
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    rect.h,
+                    if hov { 3.0 } else if defeats > 0 { 2.2 } else { 1.6 },
+                    if hov {
+                        Color::from_rgba(255, 218, 92, 255)
+                    } else if defeats > 0 {
+                        Color::from_rgba(244, 206, 86, 235)
+                    } else {
+                        Color::from_rgba(164, 118, 108, 190)
+                    },
+                );
                 if seen {
-                    let em_sz = 64.0;
-                    assets.draw_boss_emblem(id, Rect::new(rect.x + 14.0, rect.y + 22.0, em_sz, em_sz), WHITE);
-                    draw_text(name, rect.x + 86.0, rect.y + 42.0, 20.0, Color::from_rgba(255, 232, 186, 255));
-                    draw_text(role, rect.x + 86.0, rect.y + 68.0, 17.0, Color::from_rgba(232, 168, 152, 238));
-                    draw_wrapped_text(desc, rect.x + 14.0, rect.y + 108.0, rect.w - 28.0, 18.0, 22.0, Color::from_rgba(236, 224, 220, 238));
+                    let em_sz = if compact_card { 44.0 } else { 64.0 };
+                    assets.draw_boss_emblem(id, Rect::new(rect.x + 12.0, rect.y + 16.0, em_sz, em_sz), WHITE);
+                    let tx = rect.x + 12.0 + em_sz + 10.0;
+                    let max_tw = (rect.w - (tx - rect.x) - if defeats > 0 { 30.0 } else { 10.0 }).max(40.0);
+                    let mut nfs = if compact_card { 15.0f32 } else { 20.0f32 };
+                    while nfs > 11.0 && measure_text(name, None, nfs as u16, 1.0).width > max_tw {
+                        nfs -= 1.0;
+                    }
+                    draw_text(name, tx, rect.y + if compact_card { 32.0 } else { 40.0 }, nfs, Color::from_rgba(255, 232, 186, 255));
+                    let mut rfs = if compact_card { 13.0f32 } else { 16.0f32 };
+                    while rfs > 10.0 && measure_text(role, None, rfs as u16, 1.0).width > max_tw {
+                        rfs -= 1.0;
+                    }
+                    draw_text(role, tx, rect.y + if compact_card { 52.0 } else { 64.0 }, rfs, Color::from_rgba(232, 168, 152, 238));
+                    if defeats > 0 {
+                        draw_star_5(
+                            rect.x + rect.w - 18.0,
+                            rect.y + 24.0,
+                            if compact_card { 8.5 } else { 10.5 },
+                            if compact_card { 3.8 } else { 4.8 },
+                            Color::from_rgba(255, 218, 68, 255),
+                        );
+                    }
+                    if ch >= 132.0 {
+                        draw_wrapped_text(
+                            desc,
+                            rect.x + 12.0,
+                            rect.y + 18.0 + em_sz + 16.0,
+                            rect.w - 24.0,
+                            if compact_card { 13.0 } else { 16.0 },
+                            if compact_card { 16.0 } else { 20.0 },
+                            Color::from_rgba(236, 224, 220, 238),
+                        );
+                    }
+                    let pill_h = if compact_card { 22.0 } else { 28.0 };
+                    let pill_y = rect.y + rect.h - pill_h - 6.0;
+                    draw_rectangle(
+                        rect.x + 8.0,
+                        pill_y,
+                        rect.w - 16.0,
+                        pill_h,
+                        if defeats > 0 { Color::from_rgba(38, 30, 14, 236) } else { Color::from_rgba(28, 18, 18, 210) },
+                    );
+                    let stat_txt = if defeats > 0 {
+                        if compact_card {
+                            format!("x{defeats} | Rec: {}", format_compact_score(best))
+                        } else {
+                            format!("Vaincu x{defeats} | Record: {best} pts")
+                        }
+                    } else if compact_card {
+                        "Pas encore vaincu".to_string()
+                    } else {
+                        "Rencontre - Pas encore vaincu".to_string()
+                    };
+                    let mut sfs = if compact_card { 12.0f32 } else { 15.0f32 };
+                    while sfs > 10.0 && measure_text(&stat_txt, None, sfs as u16, 1.0).width > rect.w - 24.0 {
+                        sfs -= 1.0;
+                    }
+                    let sd = measure_text(&stat_txt, None, sfs as u16, 1.0);
+                    draw_text(
+                        &stat_txt,
+                        rect.x + (rect.w - sd.width) * 0.5,
+                        pill_y + pill_h * 0.72,
+                        sfs,
+                        if defeats > 0 { Color::from_rgba(255, 226, 118, 255) } else { Color::from_rgba(196, 178, 172, 220) },
+                    );
                 } else {
                     draw_centered_wrapped_text("???", rect.x + rect.w * 0.5, rect.y + ch * 0.44, rect.w - 24.0, 30.0, 32.0, GRAY);
-                    draw_centered_wrapped_text("Manche 3 d'un Acte en Ascension", rect.x + rect.w * 0.5, rect.y + ch * 0.66, rect.w - 24.0, 17.0, 21.0, Color::from_rgba(168, 176, 172, 220));
+                    draw_centered_wrapped_text("Manche 3 d'un Acte en Ascension", rect.x + rect.w * 0.5, rect.y + ch * 0.66, rect.w - 24.0, if compact_card { 14.0 } else { 17.0 }, 21.0, Color::from_rgba(168, 176, 172, 220));
                 }
                 if hov && is_mouse_button_pressed(MouseButton::Left) {
                     *selected_detail = Some(CollectionItem::Boss(id));
@@ -5182,13 +5323,24 @@ pub fn draw_collection_modal(
             CollectionItem::Boss(id) => {
                 let b = bosses.iter().find(|x| x.0 == id).copied().unwrap_or(bosses[0]);
                 if meta.has_boss(id) {
+                    let defeats = meta.boss_defeats(id);
+                    let best = meta.boss_best_score(id);
+                    let stat_line = if defeats > 0 {
+                        format!("Vaincu {defeats} fois  |  High Score : {best} pts")
+                    } else {
+                        "Boss rencontre, pas encore vaincu.".to_string()
+                    };
                     (
                         b.1.to_string(),
                         format!("{}  |  Boss d'Acte (Manche 3/3)", b.2),
                         b.3.to_string(),
-                        "Chaque Boss apparait avec son portrait et sa barre de PV.".to_string(),
+                        stat_line,
                         "Preparez votre Sac et vos Talismans en Boutique avant de l'affronter !".to_string(),
-                        Color::from_rgba(208, 62, 52, 255),
+                        if defeats > 0 {
+                            Color::from_rgba(232, 184, 52, 255)
+                        } else {
+                            Color::from_rgba(208, 62, 52, 255)
+                        },
                     )
                 } else {
                     (
@@ -5222,6 +5374,9 @@ pub fn draw_collection_modal(
         match item {
             CollectionItem::Boss(id) if meta.has_boss(id) => {
                 assets.draw_boss_emblem(id, Rect::new(dx + 20.0, dy + 22.0, 56.0, 56.0), WHITE);
+                if meta.boss_defeats(id) > 0 {
+                    draw_star_5(dx + 76.0, dy + 26.0, 11.0, 5.0, Color::from_rgba(255, 218, 68, 255));
+                }
             }
             CollectionItem::Talisman(t) if meta.seen_talismans.contains(&t) && t.is_unlocked(meta) => {
                 draw_power_tile_25d(
