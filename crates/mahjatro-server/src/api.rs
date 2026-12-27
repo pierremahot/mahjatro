@@ -5,6 +5,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
+use tracing::warn;
 use uuid::Uuid;
 
 use mahjatro_core::replay::verify_replay_envelope;
@@ -12,7 +13,7 @@ use mahjatro_core::{GameMode, ReplayPayload, ReplayVerification, ENGINE_VERSION}
 
 use crate::state::{
     sanitize_display_name, unix_now_secs, AppState, CloudSaveRecord, LeaderboardEntry, RunTicket,
-    StoredReplay, UserProfile,
+    UserProfile,
 };
 
 fn extract_user_id(state: &AppState, headers: &HeaderMap) -> Result<Uuid, (StatusCode, &'static str)> {
@@ -33,11 +34,13 @@ pub async fn get_me(
     headers: HeaderMap,
 ) -> Result<Json<UserProfile>, (StatusCode, &'static str)> {
     let uid = extract_user_id(&state, &headers)?;
-    let store = state.store.read().expect("store lock");
-    let user = store
-        .users
-        .get(&uid)
-        .cloned()
+    let user = state
+        .db
+        .get_user(uid)
+        .map_err(|err| {
+            warn!("SQLite get_user failed: {err}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "Storage error")
+        })?
         .ok_or((StatusCode::UNAUTHORIZED, "Unknown user"))?;
     Ok(Json(user))
 }
@@ -54,20 +57,22 @@ pub async fn update_me_settings(
     Json(body): Json<UpdateSettingsRequest>,
 ) -> Result<Json<UserProfile>, (StatusCode, &'static str)> {
     let uid = extract_user_id(&state, &headers)?;
-    let mut store = state.store.write().expect("store lock");
-    let user = store
-        .users
-        .get_mut(&uid)
+    let clean_name = match body.display_name {
+        Some(raw_name) => Some(
+            sanitize_display_name(&raw_name)
+                .ok_or((StatusCode::BAD_REQUEST, "Invalid display name (2-24 safe chars)"))?,
+        ),
+        None => None,
+    };
+    let user = state
+        .db
+        .update_user_settings(uid, clean_name.as_deref(), body.share_scores)
+        .map_err(|err| {
+            warn!("SQLite update_user_settings failed: {err}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "Storage error")
+        })?
         .ok_or((StatusCode::UNAUTHORIZED, "Unknown user"))?;
-    if let Some(raw_name) = body.display_name {
-        let clean = sanitize_display_name(&raw_name)
-            .ok_or((StatusCode::BAD_REQUEST, "Invalid display name (2-24 safe chars)"))?;
-        user.display_name = clean;
-    }
-    if let Some(share) = body.share_scores {
-        user.share_scores = share;
-    }
-    Ok(Json(user.clone()))
+    Ok(Json(user))
 }
 
 pub async fn get_cloud_save(
@@ -75,8 +80,11 @@ pub async fn get_cloud_save(
     headers: HeaderMap,
 ) -> Result<Json<Option<CloudSaveRecord>>, (StatusCode, &'static str)> {
     let uid = extract_user_id(&state, &headers)?;
-    let store = state.store.read().expect("store lock");
-    Ok(Json(store.saves.get(&uid).cloned()))
+    let rec = state.db.get_cloud_save(uid).map_err(|err| {
+        warn!("SQLite get_cloud_save failed: {err}");
+        (StatusCode::INTERNAL_SERVER_ERROR, "Storage error")
+    })?;
+    Ok(Json(rec))
 }
 
 #[derive(Deserialize)]
@@ -101,15 +109,13 @@ pub async fn put_cloud_save(
     {
         return Err((StatusCode::PAYLOAD_TOO_LARGE, "active_run_payload too large"));
     }
-    let mut store = state.store.write().expect("store lock");
-    let next_rev = store.saves.get(&uid).map_or(1, |s| s.revision + 1);
-    let rec = CloudSaveRecord {
-        revision: next_rev,
-        meta_payload: body.meta_payload,
-        active_run_payload: body.active_run_payload,
-        updated_at: unix_now_secs(),
-    };
-    store.saves.insert(uid, rec.clone());
+    let rec = state
+        .db
+        .put_cloud_save(uid, &body.meta_payload, body.active_run_payload.as_deref())
+        .map_err(|err| {
+            warn!("SQLite put_cloud_save failed: {err}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "Storage error")
+        })?;
     Ok(Json(rec))
 }
 
@@ -194,11 +200,13 @@ pub async fn submit_run(
     let verification = verify_replay_envelope(&body.replay, expected_seed, server_elapsed_ms)
         .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
 
-    let mut store = state.store.write().expect("store lock");
-    let user = store
-        .users
-        .get(&uid)
-        .cloned()
+    let user = state
+        .db
+        .get_user(uid)
+        .map_err(|err| {
+            warn!("SQLite get_user failed: {err}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "Storage error".to_string())
+        })?
         .ok_or((StatusCode::UNAUTHORIZED, "Unknown user".to_string()))?;
     let replay_id = Uuid::new_v4();
     let entry = LeaderboardEntry {
@@ -212,14 +220,13 @@ pub async fn submit_run(
         created_at: unix_now_secs(),
     };
     if user.share_scores {
-        store.replays.insert(
-            replay_id,
-            StoredReplay {
-                entry,
-                payload: body.replay,
-                verification: verification.clone(),
-            },
-        );
+        state
+            .db
+            .insert_replay(&entry, &body.replay, &verification)
+            .map_err(|err| {
+                warn!("SQLite insert_replay failed: {err}");
+                (StatusCode::INTERNAL_SERVER_ERROR, "Storage error".to_string())
+            })?;
     }
 
     Ok(Json(SubmitRunResponse {
@@ -231,26 +238,12 @@ pub async fn submit_run(
 
 pub async fn get_leaderboard(
     State(state): State<AppState>,
-) -> Json<Vec<LeaderboardEntry>> {
-    let store = state.store.read().expect("store lock");
-    let mut entries: Vec<LeaderboardEntry> = store
-        .replays
-        .values()
-        .filter(|r| {
-            store
-                .users
-                .get(&r.entry.user_id)
-                .is_some_and(|u| u.share_scores)
-        })
-        .map(|r| r.entry.clone())
-        .collect();
-    entries.sort_by(|a, b| {
-        b.official_score
-            .cmp(&a.official_score)
-            .then_with(|| a.official_time_ms.cmp(&b.official_time_ms))
-    });
-    entries.truncate(50);
-    Json(entries)
+) -> Result<Json<Vec<LeaderboardEntry>>, (StatusCode, &'static str)> {
+    let entries = state.db.list_leaderboard(50).map_err(|err| {
+        warn!("SQLite list_leaderboard failed: {err}");
+        (StatusCode::INTERNAL_SERVER_ERROR, "Storage error")
+    })?;
+    Ok(Json(entries))
 }
 
 #[derive(Serialize)]
@@ -264,21 +257,17 @@ pub async fn get_replay(
     State(state): State<AppState>,
     Path(replay_id): Path<Uuid>,
 ) -> Result<Json<PublicReplayResponse>, (StatusCode, &'static str)> {
-    let store = state.store.read().expect("store lock");
-    let stored = store
-        .replays
-        .get(&replay_id)
+    let stored = state
+        .db
+        .get_public_replay(replay_id)
+        .map_err(|err| {
+            warn!("SQLite get_public_replay failed: {err}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "Storage error")
+        })?
         .ok_or((StatusCode::NOT_FOUND, "Replay not found"))?;
-    let shared = store
-        .users
-        .get(&stored.entry.user_id)
-        .is_some_and(|u| u.share_scores);
-    if !shared {
-        return Err((StatusCode::NOT_FOUND, "Replay not public"));
-    }
     Ok(Json(PublicReplayResponse {
-        entry: stored.entry.clone(),
-        replay: stored.payload.clone(),
-        verification: stored.verification.clone(),
+        entry: stored.entry,
+        replay: stored.payload,
+        verification: stored.verification,
     }))
 }

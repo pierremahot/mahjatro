@@ -6,6 +6,7 @@ metadata:
   name: mahjatro-server-config
 data:
   BIND_ADDR: "0.0.0.0:8081"
+  DATABASE_PATH: "/data/mahjatro.db"
   PUBLIC_API_URL: "https://mahjatro-api.example.com"
   FRONTEND_REDIRECT_URL: "https://pierremahot.github.io/mahjatro/"
   ALLOWED_ORIGINS: "https://pierremahot.github.io"
@@ -29,6 +30,7 @@ metadata:
   name: mahjatro-server
   annotations:
     traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
 spec:
   tls:
     - hosts:

@@ -13,6 +13,7 @@ use uuid::Uuid;
 use mahjatro_core::{GameMode, ReplayPayload, ReplayVerification};
 
 use crate::config::AppConfig;
+use crate::db::Database;
 
 pub const JWT_TTL_SECS: u64 = 15 * 60;
 pub const OAUTH_STATE_TTL_SECS: u64 = 5 * 60;
@@ -77,18 +78,13 @@ pub struct StoredReplay {
     pub verification: ReplayVerification,
 }
 
-/// Thread-safe in-memory store for Phase 1 & local dev testing.
-/// TODO(security): Replace with parameterized PostgreSQL (SQLx) + least-privilege DB role + mTLS for K3s production persistence.
+/// Ephemeral in-memory state (short-lived OAuth CSRF states, 60s exchange codes,
+/// active run tickets, and per-IP rate limits). Durable data lives in SQLite (`db.rs`).
 #[derive(Default)]
 pub struct Store {
-    pub users: HashMap<Uuid, UserProfile>,
-    /// `(provider, provider_subject)` -> `user_id`
-    pub identity_index: HashMap<(String, String), Uuid>,
-    pub saves: HashMap<Uuid, CloudSaveRecord>,
     pub oauth_states: HashMap<String, PendingOAuthState>,
     pub exchange_codes: HashMap<String, PendingAuthExchange>,
     pub run_tickets: HashMap<Uuid, RunTicket>,
-    pub replays: HashMap<Uuid, StoredReplay>,
     /// Per-IP fixed-window rate limit buckets: `ip -> (window_start, count)`
     pub rate_limits: HashMap<String, (Instant, u32)>,
 }
@@ -97,21 +93,24 @@ pub struct Store {
 pub struct AppState {
     pub config: Arc<AppConfig>,
     pub http: reqwest::Client,
+    pub db: Arc<Database>,
     pub store: Arc<RwLock<Store>>,
 }
 
 impl AppState {
-    pub fn new(config: AppConfig) -> Self {
+    pub fn new(config: AppConfig) -> Result<Self, String> {
+        let db = Database::open(&config.database_path)?;
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(10))
             .user_agent("mahjatro-server/0.1")
             .build()
-            .expect("reqwest client should initialize");
-        Self {
+            .map_err(|e| format!("reqwest client init: {e}"))?;
+        Ok(Self {
             config: Arc::new(config),
             http,
+            db: Arc::new(db),
             store: Arc::new(RwLock::new(Store::default())),
-        }
+        })
     }
 
     pub fn issue_jwt(&self, user: &UserProfile) -> Result<String, jsonwebtoken::errors::Error> {

@@ -9,7 +9,7 @@ use tracing::warn;
 use uuid::Uuid;
 
 use crate::state::{
-    pkce_s256_challenge, random_urlsafe_token, sanitize_display_name, unix_now_secs, AppState,
+    pkce_s256_challenge, random_urlsafe_token, sanitize_display_name, AppState,
     PendingAuthExchange, PendingOAuthState, UserProfile, AUTH_EXCHANGE_TTL_SECS, JWT_TTL_SECS,
     OAUTH_STATE_TTL_SECS,
 };
@@ -150,7 +150,17 @@ pub async fn oauth_callback(
         }
     };
 
-    let user = upsert_user(&state, &provider, &subject, &suggested_name);
+    let user = match state.db.upsert_user(&provider, &subject, &suggested_name) {
+        Ok(u) => u,
+        Err(err) => {
+            warn!("SQLite upsert_user failed: {err}");
+            return Redirect::temporary(&format!(
+                "{}#auth_error=storage_error",
+                state.config.frontend_redirect_url
+            ))
+            .into_response();
+        }
+    };
     let exchange_code = random_urlsafe_token(32);
     {
         let mut store = state.store.write().expect("store lock");
@@ -202,11 +212,14 @@ pub async fn exchange_code(
         return Err((StatusCode::UNAUTHORIZED, "Expired auth code"));
     }
 
-    let user = {
-        let store = state.store.read().expect("store lock");
-        store.users.get(&pending.user_id).cloned()
-    }
-    .ok_or((StatusCode::UNAUTHORIZED, "Unknown user"))?;
+    let user = state
+        .db
+        .get_user(pending.user_id)
+        .map_err(|err| {
+            warn!("SQLite get_user failed: {err}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "Storage error")
+        })?
+        .ok_or((StatusCode::UNAUTHORIZED, "Unknown user"))?;
 
     let token = state
         .issue_jwt(&user)
@@ -240,7 +253,10 @@ pub async fn dev_login(
         .and_then(sanitize_display_name)
         .unwrap_or_else(|| "DevJoueur".to_string());
     let subject = format!("dev:{}", name.to_ascii_lowercase());
-    let user = upsert_user(&state, "dev", &subject, &name);
+    let user = state.db.upsert_user("dev", &subject, &name).map_err(|err| {
+        warn!("SQLite upsert_user failed: {err}");
+        (StatusCode::INTERNAL_SERVER_ERROR, "Storage error")
+    })?;
     let token = state
         .issue_jwt(&user)
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Token issuance failed"))?;
@@ -251,29 +267,6 @@ pub async fn dev_login(
         expires_in: JWT_TTL_SECS,
         user,
     }))
-}
-
-fn upsert_user(state: &AppState, provider: &str, subject: &str, suggested_name: &str) -> UserProfile {
-    let mut store = state.store.write().expect("store lock");
-    let key = (provider.to_string(), subject.to_string());
-    if let Some(&uid) = store.identity_index.get(&key) {
-        if let Some(u) = store.users.get(&uid) {
-            return u.clone();
-        }
-    }
-    let id = Uuid::new_v4();
-    let display_name = sanitize_display_name(suggested_name)
-        .unwrap_or_else(|| format!("Joueur{}", &id.to_string()[..6]));
-    let profile = UserProfile {
-        id,
-        display_name,
-        provider: provider.to_string(),
-        share_scores: true,
-        created_at: unix_now_secs(),
-    };
-    store.identity_index.insert(key, id);
-    store.users.insert(id, profile.clone());
-    profile
 }
 
 async fn exchange_google(

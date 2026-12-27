@@ -12,6 +12,7 @@ pub struct OAuthProviderConfig {
 #[derive(Clone, Debug)]
 pub struct AppConfig {
     pub bind_addr: SocketAddr,
+    pub database_path: String,
     pub public_api_url: String,
     pub frontend_redirect_url: String,
     pub allowed_origins: Vec<String>,
@@ -54,6 +55,9 @@ impl AppConfig {
         let bind_addr: SocketAddr = bind_raw
             .parse()
             .map_err(|e| format!("Invalid BIND_ADDR '{bind_raw}': {e}"))?;
+
+        let database_path = std::env::var("DATABASE_PATH")
+            .unwrap_or_else(|_| "./mahjatro_dev.db".to_string());
 
         let public_api_url = std::env::var("PUBLIC_API_URL")
             .unwrap_or_else(|_| format!("http://{bind_addr}"))
@@ -125,6 +129,7 @@ impl AppConfig {
 
         Ok(Self {
             bind_addr,
+            database_path,
             public_api_url,
             frontend_redirect_url,
             allowed_origins,

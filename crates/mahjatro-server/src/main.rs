@@ -1,6 +1,7 @@
 mod api;
 mod auth;
 mod config;
+mod db;
 mod state;
 
 use axum::extract::{DefaultBodyLimit, Request, State};
@@ -141,7 +142,14 @@ async fn main() {
     let bind_addr = config.bind_addr;
     let providers = config.enabled_providers();
     let public_url = config.public_api_url.clone();
-    let state = AppState::new(config);
+    let db_path = config.database_path.clone();
+    let state = match AppState::new(config) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("Startup error: {e}");
+            std::process::exit(1);
+        }
+    };
     let app = build_router(state);
 
     let listener = tokio::net::TcpListener::bind(bind_addr)
@@ -151,6 +159,7 @@ async fn main() {
     info!(
         %bind_addr,
         %public_url,
+        %db_path,
         ?providers,
         "mahjatro-server listening"
     );
@@ -170,6 +179,7 @@ mod tests {
     fn test_state() -> AppState {
         AppState::new(AppConfig {
             bind_addr: "127.0.0.1:8081".parse().unwrap(),
+            database_path: ":memory:".to_string(),
             public_api_url: "http://127.0.0.1:8081".to_string(),
             frontend_redirect_url: "http://127.0.0.1:8080/".to_string(),
             allowed_origins: vec!["http://127.0.0.1:8080".to_string()],
@@ -179,6 +189,7 @@ mod tests {
             discord: None,
             dev_auth_enabled: true,
         })
+        .expect("in-memory sqlite test state")
     }
 
     #[tokio::test]
