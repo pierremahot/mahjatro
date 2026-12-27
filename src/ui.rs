@@ -2325,6 +2325,7 @@ pub struct MetaProgress {
     pub seen_seals: Vec<RuleSealKind>,
     pub seen_spells: Vec<SpellKind>,
     pub seen_boss_ids: Vec<u8>,
+    pub ascension_tutorial_done: bool,
 }
 
 impl Default for MetaProgress {
@@ -2357,6 +2358,7 @@ impl Default for MetaProgress {
             seen_seals: Vec::new(),
             seen_spells: Vec::new(),
             seen_boss_ids: Vec::new(),
+            ascension_tutorial_done: false,
         }
     }
 }
@@ -2464,6 +2466,76 @@ pub enum CollectionItem {
     Boss(u8),
 }
 
+/// Permanent run-wide structural upgrades ("Bons Imperiaux" / Vouchers), 1 offered per Act.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RunVoucher {
+    EtalageRoyal,
+    AutelElargi,
+    CeintureMaitre,
+    BourseMarchand,
+}
+
+impl RunVoucher {
+    pub fn all() -> [RunVoucher; 4] {
+        [
+            RunVoucher::EtalageRoyal,
+            RunVoucher::AutelElargi,
+            RunVoucher::CeintureMaitre,
+            RunVoucher::BourseMarchand,
+        ]
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            RunVoucher::EtalageRoyal => "EtalageRoyal",
+            RunVoucher::AutelElargi => "AutelElargi",
+            RunVoucher::CeintureMaitre => "CeintureMaitre",
+            RunVoucher::BourseMarchand => "BourseMarchand",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key.trim() {
+            "EtalageRoyal" => Some(RunVoucher::EtalageRoyal),
+            "AutelElargi" => Some(RunVoucher::AutelElargi),
+            "CeintureMaitre" => Some(RunVoucher::CeintureMaitre),
+            "BourseMarchand" => Some(RunVoucher::BourseMarchand),
+            _ => None,
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            RunVoucher::EtalageRoyal => "Etalage Royal",
+            RunVoucher::AutelElargi => "Autel Elargi",
+            RunVoucher::CeintureMaitre => "Ceinture Maitre",
+            RunVoucher::BourseMarchand => "Bourse Marchand",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            RunVoucher::EtalageRoyal => "Permanent : +1 carte proposee en Boutique (6 offres).",
+            RunVoucher::AutelElargi => "Permanent : +1 slot de Sceau de Regle (max 3 Sceaux).",
+            RunVoucher::CeintureMaitre => "Permanent : +1 slot de Talisman (max 5 Talismans).",
+            RunVoucher::BourseMarchand => "Permanent : Relances -1 P (min 1) et revente +1 P.",
+        }
+    }
+
+    pub fn price(self) -> i32 {
+        match self {
+            RunVoucher::EtalageRoyal => 8,
+            RunVoucher::AutelElargi => 9,
+            RunVoucher::CeintureMaitre => 10,
+            RunVoucher::BourseMarchand => 7,
+        }
+    }
+
+    pub fn accent(self) -> Color {
+        Color::from_rgba(255, 206, 72, 255)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum ShopOffer {
     SuitBoost {
@@ -2480,6 +2552,7 @@ pub enum ShopOffer {
     Talisman(TalismanKind, u8),
     RuleSeal(RuleSealKind),
     Spell(SpellKind),
+    Voucher(RunVoucher),
     UpgradeBagGold,
     UpgradeBagJade,
     UpgradeBagGlass,
@@ -2497,6 +2570,32 @@ pub enum ShopOffer {
     PurgeDigit {
         digit: u8,
     },
+}
+
+impl ShopOffer {
+    pub fn category_badge(self) -> (&'static str, Color) {
+        match self {
+            ShopOffer::SuitBoost { .. } | ShopOffer::DigitBoost { .. } => {
+                ("BONUS", Color::from_rgba(72, 174, 224, 240))
+            }
+            ShopOffer::Talisman(_, lv) if lv >= 2 => {
+                ("UPGRADE", Color::from_rgba(255, 196, 56, 245))
+            }
+            ShopOffer::Talisman(_, _) => ("TALISMAN", Color::from_rgba(78, 208, 132, 240)),
+            ShopOffer::RuleSeal(_) => ("SCEAU", Color::from_rgba(196, 114, 248, 240)),
+            ShopOffer::Spell(_) => ("SORT", Color::from_rgba(248, 134, 72, 240)),
+            ShopOffer::Voucher(_) => ("BON IMPERIAL", Color::from_rgba(255, 214, 72, 250)),
+            ShopOffer::UpgradeBagGold
+            | ShopOffer::UpgradeBagJade
+            | ShopOffer::UpgradeBagGlass
+            | ShopOffer::UpgradeBagBomb
+            | ShopOffer::UpgradeBagPrism
+            | ShopOffer::AddJokerPair
+            | ShopOffer::PruneBag { .. }
+            | ShopOffer::SwitchDigit { .. }
+            | ShopOffer::PurgeDigit { .. } => ("SAC & TUILES", Color::from_rgba(88, 198, 174, 240)),
+        }
+    }
 }
 
 /// Returns a clean, instantly recognizable tile representing a `Suit` for schema icons.
@@ -2919,7 +3018,7 @@ impl ShopItem {
                 | ShopOffer::PurgeDigit { .. }
         );
 
-        let (title, subtitle, body, accent) = match self.offer {
+        let (title, subtitle, body, _accent) = match self.offer {
             ShopOffer::SuitBoost { suit, .. } => (
                 suit.label().to_string(),
                 "Bonus".to_string(),
@@ -2965,6 +3064,12 @@ impl ShopItem {
                 format!("Sort {} (Actif)", sp.rarity().label()),
                 sp.description().to_string(),
                 sp.accent(),
+            ),
+            ShopOffer::Voucher(v) => (
+                v.title().to_string(),
+                "Bon Imperial".to_string(),
+                v.description().to_string(),
+                v.accent(),
             ),
             ShopOffer::UpgradeBagGold => (
                 "Or".to_string(),
@@ -3042,7 +3147,18 @@ impl ShopItem {
         draw_rectangle(rect.x, rect.y, rect.w, rect.h, bg);
         let tight = rect.w < 135.0 || rect.h < 175.0;
         let compact = rect.w < 195.0 || rect.h < 225.0;
-        draw_rectangle(rect.x, rect.y, rect.w, if tight { 7.0 } else { 11.0 }, accent);
+        let (cat_lbl, cat_col) = self.offer.category_badge();
+        let cat_h = if tight { 14.0 } else { 18.0 };
+        draw_rectangle(rect.x, rect.y, rect.w, cat_h, cat_col);
+        let cat_fs = if tight { 10.5 } else { 13.0 };
+        let cd = measure_text(cat_lbl, None, cat_fs as u16, 1.0);
+        draw_text(
+            cat_lbl,
+            rect.x + (rect.w - cd.width) * 0.5,
+            rect.y + cat_h * 0.78,
+            cat_fs,
+            Color::from_rgba(14, 18, 16, 255),
+        );
 
         let pulse = (get_time() as f32 * 5.0).sin() * 0.5 + 0.5;
         let border = if self.sold {
@@ -3087,11 +3203,11 @@ impl ShopItem {
             Color::from_rgba(156, 52, 48, 240)
         };
         let (pw_b, ph_b, p_fs, p_top) = if tight {
-            (44.0, 18.0, 13.0, 9.0)
+            (44.0, 18.0, 13.0, 17.0)
         } else if compact {
-            (54.0, 22.0, 16.0, 12.0)
+            (54.0, 22.0, 16.0, 21.0)
         } else {
-            (74.0, 32.0, 22.0, 16.0)
+            (74.0, 32.0, 22.0, 23.0)
         };
         let p_right = if tight { 5.0 } else { 8.0 };
         draw_rectangle(rect.x + rect.w - pw_b - p_right, rect.y + p_top, pw_b, ph_b, p_bg);
@@ -6062,4 +6178,163 @@ pub fn draw_unlock_recap_modal(
     let key_advance = can_advance
         && (is_key_pressed(KeyCode::Space) || is_key_pressed(KeyCode::Enter));
     adv_btn.draw_and_check() || key_advance
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TutorialModalAction {
+    None,
+    Prev,
+    Next,
+    Close,
+}
+
+/// Interactive 6-step visual guide explaining Ascension (Base x Mult, Talismans G->D,
+/// Rule Seals, Bag Purging / "saignees", Special Tiles, and Vouchers) for newcomers.
+pub fn draw_ascension_tutorial_modal(step: usize) -> TutorialModalAction {
+    let sw = screen_width();
+    let sh = screen_height();
+    draw_rectangle(0.0, 0.0, sw, sh, Color::from_rgba(5, 14, 10, 198));
+
+    let dw = (sw - 32.0).clamp(320.0, 740.0);
+    let dh = (sh - 40.0).clamp(320.0, 480.0);
+    let dx = (sw - dw) * 0.5;
+    let dy = (sh - dh) * 0.5;
+    let compact = dw < 500.0 || dh < 380.0;
+
+    let pages: [(&str, &str, &str, Color); 6] = [
+        (
+            "1/6  -  Score = Base x Mult",
+            "COMPRENDRE LA FORMULE",
+            "Chaque paire retiree calcule : BASE x MULT.\n\n- La BASE vient de la valeur des tuiles + vos bonus de Famille/Chiffre.\n- Le MULT grimpe en enchainant la MEME famille (Combo x1 -> x2 -> x3...).\n- Atteignez la cible avant la fin du plateau : plus il reste de tuiles, plus vous gagnez de Pieces !",
+            Color::from_rgba(92, 224, 152, 255),
+        ),
+        (
+            "2/6  -  Talismans : Ordre Gauche -> Droite",
+            "LE SECRET DES GROS SCORES",
+            "Vos Talismans s'activent UN PAR UN de GAUCHE a DROITE a chaque coup !\n\n- Placez vos +Base et +Mult a GAUCHE.\n- Placez vos xMult (multiplicateurs) a DROITE pour multiplier TOUT ce qui precede !\n- Glissez-deposez vos Talismans dans la barre du haut pour optimiser l'ordre.",
+            Color::from_rgba(255, 206, 72, 255),
+        ),
+        (
+            "3/6  -  Sceaux de Regle vs Sorts",
+            "TRANSFORMER LE PLATEAU",
+            "- SCEAUX (permanents, violet) : changent les regles du jeu (ex. Miroir associe deux memes chiffres meme de familles differentes, Trio retire 3 tuiles d'un coup).\n- SORTS (consommables, orange) : pouvoirs actifs a declencher au bon moment (transformer en Or/Joker, neutraliser un Boss, x3 sur le prochain coup).",
+            Color::from_rgba(196, 118, 252, 255),
+        ),
+        (
+            "4/6  -  Purger le Sac (\"Saignees\")",
+            "TOUJOURS 52 TUILES !",
+            "En Boutique ou dans l'Atelier du Sac, retirer une famille ou un chiffre NE REDUIT PAS le nombre de tuiles du plateau (toujours 52 tuiles / 26 paires).\n\nLes tuiles retirees sont REMPLACEES par vos familles/chiffres restants !\nResultat : moins de familles differentes = combos beaucoup plus longs et chiffres boostes tires plus souvent.",
+            Color::from_rgba(88, 214, 232, 255),
+        ),
+        (
+            "5/6  -  Tuiles Speciales & Sequences",
+            "VERRE, BOMBE, PRISME & QUETES",
+            "- VERRE : x2 Mult, mais 25% de chance de se briser apres le coup.\n- BOMBE / PRISME : survolez-les pour voir leur zone d'effet ! La Bombe donne +25 Base/voisin et dore 2 voisins ; le Prisme ajoute +Mult par voisin.\n- SEQUENCE IMPERIALE : suivez les 3 icones en haut dans l'ordre pour un gros xMult + Pieces !",
+            Color::from_rgba(255, 134, 68, 255),
+        ),
+        (
+            "6/6  -  Bons Imperiaux, Skip & Rollback",
+            "PILOTER VOTRE RUN EN BOUTIQUE",
+            "- BONS IMPERIAUX (dore) : 1 amelioration permanente par Acte (+1 carte Boutique, +1 slot Talisman ou Sceau, relances moins cheres).\n- REMPLACEMENT : barre pleine ? Cliquez un nouveau Talisman/Sceau puis un ancien pour echanger avec reprise !\n- FEUILLE DE ROUTE : sautez une vague normale (Skip -> recompense, 0 Shop) ou rejouez-la 1x/Acte (Rollback) pour farmer avant le Boss.",
+            Color::from_rgba(255, 218, 86, 255),
+        ),
+    ];
+
+    let idx = step.min(pages.len() - 1);
+    let (title, sub, body, accent) = pages[idx];
+
+    draw_rectangle(dx + 6.0, dy + 8.0, dw, dh, Color::from_rgba(2, 8, 6, 175));
+    draw_rectangle(dx, dy, dw, dh, Color::from_rgba(16, 40, 30, 252));
+    draw_rectangle(dx, dy, dw, 10.0, accent);
+    draw_rectangle_lines(dx, dy, dw, dh, 2.5, accent);
+
+    draw_centered_wrapped_text(
+        sub,
+        dx + dw * 0.5,
+        dy + if compact { 32.0 } else { 40.0 },
+        dw - 36.0,
+        if compact { 14.0 } else { 17.0 },
+        18.0,
+        accent,
+    );
+    draw_centered_wrapped_text(
+        title,
+        dx + dw * 0.5,
+        dy + if compact { 58.0 } else { 72.0 },
+        dw - 36.0,
+        if compact { 22.0 } else { 28.0 },
+        30.0,
+        Color::from_rgba(255, 246, 216, 255),
+    );
+
+    draw_wrapped_text(
+        body,
+        dx + if compact { 18.0 } else { 30.0 },
+        dy + if compact { 96.0 } else { 118.0 },
+        dw - if compact { 36.0 } else { 60.0 },
+        if compact { 16.0 } else { 20.0 },
+        if compact { 21.0 } else { 26.0 },
+        Color::from_rgba(226, 240, 232, 248),
+    );
+
+    // Step indicator dots
+    let dots_y = dy + dh - 78.0;
+    let dot_sp = 20.0;
+    let dots_x0 = dx + dw * 0.5 - (pages.len() as f32 - 1.0) * dot_sp * 0.5;
+    for i in 0..pages.len() {
+        draw_circle(
+            dots_x0 + i as f32 * dot_sp,
+            dots_y,
+            if i == idx { 6.5 } else { 4.2 },
+            if i == idx {
+                accent
+            } else {
+                Color::from_rgba(92, 118, 104, 190)
+            },
+        );
+    }
+
+    let bh = 44.0;
+    let by = dy + dh - bh - 16.0;
+    let gap = 10.0;
+    let bw = ((dw - 36.0 - gap * 2.0) / 3.0).clamp(90.0, 200.0);
+    let bx0 = dx + (dw - (bw * 3.0 + gap * 2.0)) * 0.5;
+
+    let mut prev_btn = Button::new(
+        Rect::new(bx0, by, bw, bh),
+        "<- Precedent",
+        Color::from_rgba(52, 74, 66, 255),
+    );
+    prev_btn.enabled = idx > 0;
+    if prev_btn.draw_and_check() {
+        return TutorialModalAction::Prev;
+    }
+
+    let close_btn = Button::new(
+        Rect::new(bx0 + bw + gap, by, bw, bh),
+        "Passer / Fermer",
+        Color::from_rgba(128, 56, 52, 255),
+    );
+    if close_btn.draw_and_check() || is_key_pressed(KeyCode::Escape) {
+        return TutorialModalAction::Close;
+    }
+
+    let next_lbl = if idx + 1 < pages.len() {
+        "Suivant ->"
+    } else {
+        "Compris !"
+    };
+    let next_btn = Button::new(
+        Rect::new(bx0 + (bw + gap) * 2.0, by, bw, bh),
+        next_lbl,
+        Color::from_rgba(38, 128, 82, 255),
+    );
+    if next_btn.draw_and_check() || is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space) {
+        if idx + 1 < pages.len() {
+            return TutorialModalAction::Next;
+        }
+        return TutorialModalAction::Close;
+    }
+
+    TutorialModalAction::None
 }

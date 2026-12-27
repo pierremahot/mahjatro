@@ -1,6 +1,8 @@
 use crate::board::{AscensionStarter, BoardTile, TileBag, TilePos, TileSpec, ARCHITECT_COLS, ARCHITECT_ROWS};
 use crate::tiles::{DigitSize, DragonKind, Suit, TileKind, TileMaterial, VisualSettings, WindDir};
-use crate::ui::{BossKind, MetaProgress, RuleSealKind, ShopItem, ShopOffer, SpellKind, TalismanKind};
+use crate::ui::{
+    BossKind, MetaProgress, RuleSealKind, RunVoucher, ShopItem, ShopOffer, SpellKind, TalismanKind,
+};
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Mutex;
@@ -340,7 +342,8 @@ pub fn serialize(settings: &VisualSettings, sound_enabled: bool, meta: &MetaProg
          seen_talismans={tals}\n
          seen_seals={seals}\n\
          seen_spells={spells}\n\
-         seen_boss_ids={bosses}\n",
+         seen_boss_ids={bosses}\n\
+         ascension_tutorial_done={}\n",
         u8::from(settings.large_classic_board),
         u8::from(settings.high_contrast_blocked),
         u8::from(settings.fast_scoring),
@@ -363,7 +366,8 @@ pub fn serialize(settings: &VisualSettings, sound_enabled: bool, meta: &MetaProg
         meta.total_spells_cast,
         meta.total_gold_pairs,
         meta.best_jade_held,
-        meta.total_bosses_defeated
+        meta.total_bosses_defeated,
+        u8::from(meta.ascension_tutorial_done),
     )
 }
 
@@ -656,6 +660,10 @@ pub fn deserialize(raw: &str) -> Option<LoadedSave> {
                     }
                 }
             }
+            "ascension_tutorial_done" => {
+                recognized_keys += 1;
+                meta.ascension_tutorial_done = val == "1";
+            }
             _ => {
                 // Unknown future keys are safely ignored so downgrades/upgrades never lose data.
             }
@@ -800,6 +808,8 @@ pub fn merge_meta_progress(local: &MetaProgress, remote: &MetaProgress) -> MetaP
             merged.seen_boss_ids.push(b);
         }
     }
+    merged.ascension_tutorial_done =
+        merged.ascension_tutorial_done || remote.ascension_tutorial_done;
     merged
 }
 
@@ -1007,6 +1017,7 @@ pub struct SavedAscensionRun {
     pub reroll_cost: i32,
     pub level_won: bool,
     pub rollback_used_in_act: bool,
+    pub vouchers: Vec<RunVoucher>,
     pub board_tiles: Vec<BoardTile>,
     pub architect_slots: [Option<TileSpec>; ARCHITECT_COLS * ARCHITECT_ROWS],
     pub architect_draw_pile: Vec<TileSpec>,
@@ -1175,6 +1186,7 @@ fn encode_shop_item(item: &ShopItem) -> String {
         ShopOffer::Talisman(t, lv) => format!("Talisman:{}:{lv}", talisman_key(t)),
         ShopOffer::RuleSeal(s) => format!("RuleSeal:{}", seal_key(s)),
         ShopOffer::Spell(sp) => format!("Spell:{}", spell_key(sp)),
+        ShopOffer::Voucher(v) => format!("Voucher:{}", v.key()),
         ShopOffer::UpgradeBagGold => "UpgradeBagGold".to_string(),
         ShopOffer::UpgradeBagJade => "UpgradeBagJade".to_string(),
         ShopOffer::UpgradeBagGlass => "UpgradeBagGlass".to_string(),
@@ -1212,6 +1224,7 @@ fn decode_shop_item(tok: &str) -> Option<ShopItem> {
         }
         ["RuleSeal", s] => ShopOffer::RuleSeal(seal_from_token(s)?),
         ["Spell", sp] => ShopOffer::Spell(spell_from_token(sp)?),
+        ["Voucher", v] => ShopOffer::Voucher(RunVoucher::from_key(v)?),
         ["UpgradeBagGold"] => ShopOffer::UpgradeBagGold,
         ["UpgradeBagJade"] => ShopOffer::UpgradeBagJade,
         ["UpgradeBagGlass"] => ShopOffer::UpgradeBagGlass,
@@ -1277,6 +1290,12 @@ pub fn serialize_run(run: &SavedAscensionRun) -> String {
         .spells
         .iter()
         .map(|&sp| spell_key(sp))
+        .collect::<Vec<_>>()
+        .join(",");
+    let vouchers_s = run
+        .vouchers
+        .iter()
+        .map(|v| v.key())
         .collect::<Vec<_>>()
         .join(",");
     let shop_items = run
@@ -1366,6 +1385,7 @@ pub fn serialize_run(run: &SavedAscensionRun) -> String {
          reroll_cost={}\n\
          level_won={}\n\
          rollback_used_in_act={}\n\
+         vouchers={vouchers_s}\n\
          board_tiles={board_tiles}\n\
          architect_slots={arch_slots}\n\
          architect_draw_pile={arch_draw}\n\
@@ -1453,6 +1473,7 @@ pub fn deserialize_run(raw: &str) -> Option<SavedAscensionRun> {
     let mut cascade_streak = 0i32;
     let mut boss_phase2_triggered = false;
     let mut rollback_used_in_act = false;
+    let mut vouchers: Vec<RunVoucher> = Vec::new();
     let mut shop_items = Vec::new();
     let mut reroll_cost = 2i32;
     let mut level_won = false;
@@ -1650,6 +1671,17 @@ pub fn deserialize_run(raw: &str) -> Option<SavedAscensionRun> {
             "rollback_used_in_act" => {
                 rollback_used_in_act = val == "1";
             }
+            "vouchers" => {
+                if !val.is_empty() {
+                    for part in val.split(',') {
+                        if let Some(v) = RunVoucher::from_key(part) {
+                            if !vouchers.contains(&v) {
+                                vouchers.push(v);
+                            }
+                        }
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -1711,6 +1743,7 @@ pub fn deserialize_run(raw: &str) -> Option<SavedAscensionRun> {
         reroll_cost,
         level_won,
         rollback_used_in_act,
+        vouchers,
         board_tiles,
         architect_slots,
         architect_draw_pile,
@@ -2021,6 +2054,7 @@ seen_spells=EclipseRouge,SortInconnu
             reroll_cost: 3,
             level_won: false,
             rollback_used_in_act: false,
+            vouchers: vec![RunVoucher::EtalageRoyal],
             board_tiles: tiles,
             architect_slots: [None; ARCHITECT_COLS * ARCHITECT_ROWS],
             architect_draw_pile: Vec::new(),

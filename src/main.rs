@@ -17,13 +17,14 @@ use tiles::{
     TileMetrics, VisualSettings,
 };
 use ui::{
-    draw_bag_workshop_modal, draw_centered_wrapped_text, draw_collection_modal, draw_info_modal,
-    draw_mini_suit_tile, draw_sequence_strip, draw_settings_modal, draw_star_5, draw_tooltip,
-    draw_top_bar_bg, draw_unlock_recap_modal, draw_wrapped_text, format_compact_score,
-    format_duration, BossKind, Button, CollectionItem, CollectionTab, FloatingText, FlyingToken,
-    MetaProgress, OrderedSequence, Particle, RuleSealKind, ScoreEffectTier, SequenceReq,
-    Shockwave, ShopCardContext, ShopItem, ShopOffer, SpellKind, TalismanCategory, TalismanKind,
-    UnlockCondition, UnlockRecapItem, UnlockVisual,
+    draw_ascension_tutorial_modal, draw_bag_workshop_modal, draw_centered_wrapped_text,
+    draw_collection_modal, draw_info_modal, draw_mini_suit_tile, draw_sequence_strip,
+    draw_settings_modal, draw_star_5, draw_tooltip, draw_top_bar_bg, draw_unlock_recap_modal,
+    draw_wrapped_text, format_compact_score, format_duration, BossKind, Button, CollectionItem,
+    CollectionTab, FloatingText, FlyingToken, MetaProgress, OrderedSequence, Particle,
+    RuleSealKind, RunVoucher, ScoreEffectTier, SequenceReq, Shockwave, ShopCardContext, ShopItem,
+    ShopOffer, SpellKind, TalismanCategory, TalismanKind, TutorialModalAction, UnlockCondition,
+    UnlockRecapItem, UnlockVisual,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +76,7 @@ enum ActiveModal {
     Info,
     Collection,
     BagWorkshop,
+    AscensionTutorial,
     Confirm(ConfirmAction),
 }
 
@@ -122,11 +124,12 @@ struct AscensionRun {
     bag: TileBag,
     /// `(kind, level)` where `level` is `1..=3`.
     talismans: Vec<(TalismanKind, u8)>,
-    talisman_pops: [f32; 4],
+    talisman_pops: [f32; 5],
     seals: Vec<RuleSealKind>,
-    seal_pops: [f32; 2],
+    seal_pops: [f32; 3],
     spells: Vec<SpellKind>,
     spell_pops: [f32; 3],
+    vouchers: Vec<RunVoucher>,
     eclipse_next_move: bool,
     align_zen_moves: u8,
     boss_neutralized: bool,
@@ -229,11 +232,12 @@ impl AscensionRun {
             bag_purge_cost: 4,
             bag,
             talismans: Vec::new(),
-            talisman_pops: [0.0; 4],
+            talisman_pops: [0.0; 5],
             seals,
-            seal_pops: [0.0; 2],
+            seal_pops: [0.0; 3],
             spells,
             spell_pops: [0.0; 3],
+            vouchers: Vec::new(),
             eclipse_next_move: false,
             align_zen_moves: 0,
             boss_neutralized: false,
@@ -436,8 +440,8 @@ impl AscensionRun {
         self.combo_mult = self.starting_combo();
         self.last_formula = format!("0 x {} = 0", self.combo_mult);
         self.formula_pop = 0.0;
-        self.talisman_pops = [0.0; 4];
-        self.seal_pops = [0.0; 2];
+        self.talisman_pops = [0.0; 5];
+        self.seal_pops = [0.0; 3];
         self.trigger_queue.clear();
         self.trigger_timer = 0.0;
         self.trigger_step_idx = 0;
@@ -453,24 +457,62 @@ impl AscensionRun {
         self.run_lost = false;
         self.loss_reason.clear();
         self.active_sequence = Self::roll_sequence(rng, self.act);
-        self.reroll_cost = 2;
+        self.reroll_cost = self.base_reroll_cost();
         self.refresh_shop_items(rng, meta);
         self.record_shop_discoveries(meta);
         true
     }
 
+    fn has_voucher(&self, v: RunVoucher) -> bool {
+        self.vouchers.contains(&v)
+    }
+
+    fn max_talisman_slots(&self) -> usize {
+        if self.has_voucher(RunVoucher::CeintureMaitre) {
+            5
+        } else {
+            4
+        }
+    }
+
+    fn max_seal_slots(&self) -> usize {
+        if self.has_voucher(RunVoucher::AutelElargi) {
+            3
+        } else {
+            2
+        }
+    }
+
+    fn sell_bonus(&self) -> i32 {
+        if self.has_voucher(RunVoucher::BourseMarchand) {
+            1
+        } else {
+            0
+        }
+    }
+
+    fn base_reroll_cost(&self) -> i32 {
+        if self.has_voucher(RunVoucher::BourseMarchand) {
+            1
+        } else {
+            2
+        }
+    }
+
     fn max_talisman_sell_value(&self) -> i32 {
+        let bonus = self.sell_bonus();
         self.talismans
             .iter()
-            .map(|&(t, lv)| t.sell_value(lv))
+            .map(|&(t, lv)| t.sell_value(lv) + bonus)
             .max()
             .unwrap_or(0)
     }
 
     fn max_seal_sell_value(&self) -> i32 {
+        let bonus = self.sell_bonus();
         self.seals
             .iter()
-            .map(|&s| s.sell_value())
+            .map(|&s| s.sell_value() + bonus)
             .max()
             .unwrap_or(0)
     }
@@ -1786,7 +1828,44 @@ impl AscensionRun {
     }
 
     fn refresh_shop_items(&mut self, rng: &mut Rng, meta: &MetaProgress) {
-        let mut items = Vec::with_capacity(5);
+        // Guided pedagogical first Shop for first-time Ascension players:
+        // showcases every category clearly (Talisman +Base, Talisman xMult, Rule Seal, Spell, Bag Switch).
+        if !meta.ascension_tutorial_done && self.act == 1 && self.round_in_act == 1 && self.talismans.is_empty() {
+            self.pending_replace_shop_idx = None;
+            self.shop_items = vec![
+                ShopItem {
+                    offer: ShopOffer::Talisman(TalismanKind::JadePur, 1),
+                    price: 4,
+                    sold: false,
+                },
+                ShopItem {
+                    offer: ShopOffer::Talisman(TalismanKind::FlammeRouge, 1),
+                    price: 5,
+                    sold: false,
+                },
+                ShopItem {
+                    offer: ShopOffer::RuleSeal(RuleSealKind::Miroir),
+                    price: 5,
+                    sold: false,
+                },
+                ShopItem {
+                    offer: ShopOffer::Spell(SpellKind::ToucheOr),
+                    price: 3,
+                    sold: false,
+                },
+                ShopItem {
+                    offer: ShopOffer::PruneBag {
+                        remove: Suit::Character,
+                        focus: Suit::Bamboo,
+                    },
+                    price: 4,
+                    sold: false,
+                },
+            ];
+            return;
+        }
+
+        let mut items = Vec::with_capacity(6);
         let suits = Suit::all();
 
         let available_talismans: Vec<TalismanKind> = TalismanKind::all()
@@ -2001,6 +2080,31 @@ impl AscensionRun {
             sold: false,
         });
 
+        // Slot 6 (optional): Permanent Run Voucher ("Bon Imperial") on Act opening / or extra card with Etalage Royal!
+        let unowned_vouchers: Vec<RunVoucher> = RunVoucher::all()
+            .into_iter()
+            .filter(|v| !self.has_voucher(*v))
+            .collect();
+        if !unowned_vouchers.is_empty() && (self.round_in_act == 1 || self.has_voucher(RunVoucher::EtalageRoyal)) {
+            let v = unowned_vouchers[rng.gen_range(unowned_vouchers.len())];
+            items.push(ShopItem {
+                offer: ShopOffer::Voucher(v),
+                price: v.price(),
+                sold: false,
+            });
+        } else if self.has_voucher(RunVoucher::EtalageRoyal) {
+            let s_extra = suits[rng.gen_range(suits.len())];
+            items.push(ShopItem {
+                offer: ShopOffer::SuitBoost {
+                    suit: s_extra,
+                    add_base: 20 + (self.act as i32) * 10,
+                    add_mult: 1,
+                },
+                price: 5 + act_surcharge,
+                sold: false,
+            });
+        }
+
         self.pending_replace_shop_idx = None;
         self.shop_items = items;
     }
@@ -2014,15 +2118,16 @@ impl AscensionRun {
         }
         match item.offer {
             ShopOffer::Talisman(t, target_lvl) => {
-                if !self.has_talisman(t) && self.talismans.len() >= 4 {
+                if !self.has_talisman(t) && self.talismans.len() >= self.max_talisman_slots() {
                     return false;
                 }
                 if target_lvl >= 2 && !self.has_talisman(t) {
                     return false;
                 }
             }
-            ShopOffer::RuleSeal(_) if self.seals.len() >= 2 => return false,
+            ShopOffer::RuleSeal(_) if self.seals.len() >= self.max_seal_slots() => return false,
             ShopOffer::Spell(_) if self.spells.len() >= self.max_spell_slots() => return false,
+            ShopOffer::Voucher(v) if self.has_voucher(v) => return false,
             ShopOffer::AddJokerPair if self.bag.joker_count() >= 4 => return false,
             _ => {}
         }
@@ -2054,18 +2159,26 @@ impl AscensionRun {
             ShopOffer::Talisman(t, target_lvl) => {
                 if let Some(pos) = self.talismans.iter().position(|&(k, _)| k == t) {
                     self.talismans[pos].1 = target_lvl.clamp(1, 3);
-                } else if self.talismans.len() < 4 {
+                } else if self.talismans.len() < self.max_talisman_slots() {
                     self.talismans.push((t, 1));
                 }
             }
             ShopOffer::RuleSeal(s) => {
-                if self.seals.len() < 2 && !self.has_seal(s) {
+                if self.seals.len() < self.max_seal_slots() && !self.has_seal(s) {
                     self.seals.push(s);
                 }
             }
             ShopOffer::Spell(sp) => {
                 if self.spells.len() < self.max_spell_slots() {
                     self.spells.push(sp);
+                }
+            }
+            ShopOffer::Voucher(v) => {
+                if !self.has_voucher(v) {
+                    self.vouchers.push(v);
+                    if v == RunVoucher::BourseMarchand {
+                        self.reroll_cost = (self.reroll_cost - 1).max(1);
+                    }
                 }
             }
             ShopOffer::UpgradeBagGold => {
@@ -2178,8 +2291,8 @@ impl AscensionRun {
         self.combo_mult = self.starting_combo();
         self.last_formula = format!("0 x {} = 0", self.combo_mult);
         self.formula_pop = 0.0;
-        self.talisman_pops = [0.0; 4];
-        self.seal_pops = [0.0; 2];
+        self.talisman_pops = [0.0; 5];
+        self.seal_pops = [0.0; 3];
         self.trigger_queue.clear();
         self.trigger_timer = 0.0;
         self.trigger_step_idx = 0;
@@ -2197,7 +2310,7 @@ impl AscensionRun {
         self.active_sequence = Self::roll_sequence(rng, self.act);
         self.pending_replace_shop_idx = None;
         self.skip_reward_seed = rng.next_u64();
-        self.reroll_cost = 2;
+        self.reroll_cost = self.base_reroll_cost();
         self.refresh_shop_items(rng, meta);
         self.record_shop_discoveries(meta);
     }
@@ -2321,6 +2434,7 @@ fn build_saved_run(
         reroll_cost: ascension.reroll_cost,
         level_won: ascension.level_won,
         rollback_used_in_act: ascension.rollback_used_in_act,
+        vouchers: ascension.vouchers.clone(),
         board_tiles: if ascension.starter == AscensionStarter::Architecte {
             Vec::new()
         } else {
@@ -2388,11 +2502,12 @@ fn restore_saved_run(
         bag_purge_cost: saved.bag_purge_cost,
         bag: saved.bag,
         talismans: saved.talismans,
-        talisman_pops: [0.0; 4],
+        talisman_pops: [0.0; 5],
         seals: saved.seals,
-        seal_pops: [0.0; 2],
+        seal_pops: [0.0; 3],
         spells: saved.spells,
         spell_pops: [0.0; 3],
+        vouchers: saved.vouchers,
         eclipse_next_move: saved.eclipse_next_move,
         align_zen_moves: saved.align_zen_moves,
         boss_neutralized: saved.boss_neutralized,
@@ -3622,6 +3737,10 @@ fn draw_power_tray(
         *drag_seal = None;
     }
 
+    let max_tal = ascension.max_talisman_slots();
+    let max_seal = ascension.max_seal_slots();
+    let sell_bonus = ascension.sell_bonus();
+
     // Subtle ordering caption (shortened automatically when tile size is compact)
     let compact_tray = tile_w < 46.0;
     let cap_y = start_y - if compact_tray { 5.0 } else { 7.0 };
@@ -3635,7 +3754,7 @@ fn draw_power_tray(
         draw_text("Talismans", start_x, cap_y, cap_fs, cap_col);
         draw_text(
             "Sceaux",
-            start_x + 4.0 * (tile_w + gap) + 10.0,
+            start_x + max_tal as f32 * (tile_w + gap) + 10.0,
             cap_y,
             cap_fs,
             cap_col,
@@ -3653,14 +3772,14 @@ fn draw_power_tray(
         draw_text(&cap, start_x, cap_y, cap_fs, cap_col);
     }
 
-    // 4 Talisman slots
+    // 4..=5 Talisman slots
     let sell_h = if tile_w < 38.0 { 20.0 } else { 24.0 };
     let sell_fs = if tile_w < 38.0 { 13.0 } else { 16.0 };
     let sell_ty = if tile_w < 38.0 { 14.0 } else { 17.0 };
     let empty_fs = if tile_w < 38.0 { 15.0 } else { 19.0 };
     let mut sell_talisman_idx: Option<usize> = None;
-    let mut tal_rects = [Rect::default(); 4];
-    for slot in 0..4 {
+    let mut tal_rects = [Rect::default(); 5];
+    for slot in 0..max_tal {
         let x = start_x + slot as f32 * (tile_w + gap);
         let rect = Rect::new(x, start_y, tile_w, tile_h);
         tal_rects[slot] = rect;
@@ -3711,7 +3830,7 @@ fn draw_power_tray(
                 ));
             }
             if allow_sell {
-                let s_val = tal.sell_value(lvl);
+                let s_val = tal.sell_value(lvl) + sell_bonus;
                 let sb = Rect::new(x, start_y + tile_h + 4.0, tile_w, sell_h);
                 let shov = interactive && sb.contains(mp);
                 draw_rectangle(
@@ -3771,14 +3890,14 @@ fn draw_power_tray(
     }
 
     // Divider between Talismans and Rule Seals
-    let div_x = start_x + 4.0 * (tile_w + gap) + 3.0;
+    let div_x = start_x + max_tal as f32 * (tile_w + gap) + 3.0;
     draw_line(div_x, start_y + 4.0, div_x, start_y + tile_h - 4.0, 2.0, Color::from_rgba(164, 150, 118, 140));
 
-    // 2 Rule Seal slots
+    // 2..=3 Rule Seal slots
     let seal_x0 = div_x + 11.0;
     let mut sell_seal_idx: Option<usize> = None;
-    let mut seal_rects = [Rect::default(); 2];
-    for slot in 0..2 {
+    let mut seal_rects = [Rect::default(); 3];
+    for slot in 0..max_seal {
         let x = seal_x0 + slot as f32 * (tile_w + gap);
         let rect = Rect::new(x, start_y, tile_w, tile_h);
         seal_rects[slot] = rect;
@@ -3813,7 +3932,7 @@ fn draw_power_tray(
                 ));
             }
             if allow_sell {
-                let s_val = seal.sell_value();
+                let s_val = seal.sell_value() + sell_bonus;
                 let sb = Rect::new(x, start_y + tile_h + 4.0, tile_w, sell_h);
                 let shov = interactive && sb.contains(mp);
                 draw_rectangle(
@@ -3876,8 +3995,8 @@ fn draw_power_tray(
         let alpha = (life / 0.35).clamp(0.0, 1.0);
         let float_y = (0.72 - life) * 26.0;
         let anchor_rect = match source {
-            TriggerSource::Talisman(i) if i < 4 => tal_rects[i],
-            TriggerSource::Seal(i) if i < 2 => seal_rects[i],
+            TriggerSource::Talisman(i) if i < 5 => tal_rects[i],
+            TriggerSource::Seal(i) if i < 3 => seal_rects[i],
             TriggerSource::Triplet => Rect::new(seal_x0 + tile_w * 0.5, start_y + tile_h * 0.4, tile_w, 24.0),
             _ => continue,
         };
@@ -3896,7 +4015,7 @@ fn draw_power_tray(
             if let Some(item) = ascension.shop_items.get(shop_idx).copied() {
                 if let ShopOffer::Talisman(new_t, 1) = item.offer {
                     let (old_tal, old_lv) = ascension.talismans[idx];
-                    let trade_in = old_tal.sell_value(old_lv);
+                    let trade_in = old_tal.sell_value(old_lv) + sell_bonus;
                     if !item.sold && ascension.coins + trade_in >= item.price {
                         ascension.coins = ascension.coins + trade_in - item.price;
                         ascension.talismans[idx] = (new_t, 1);
@@ -3920,7 +4039,7 @@ fn draw_power_tray(
         };
         if !replaced {
             let (tal, lvl) = ascension.talismans.remove(idx);
-            let gain = tal.sell_value(lvl);
+            let gain = tal.sell_value(lvl) + sell_bonus;
             ascension.coins += gain;
             ascension.pending_replace_shop_idx = None;
             sounds.play_shop_buy();
@@ -3939,7 +4058,7 @@ fn draw_power_tray(
             if let Some(item) = ascension.shop_items.get(shop_idx).copied() {
                 if let ShopOffer::RuleSeal(new_s) = item.offer {
                     let old_seal = ascension.seals[idx];
-                    let trade_in = old_seal.sell_value();
+                    let trade_in = old_seal.sell_value() + sell_bonus;
                     if !item.sold && ascension.coins + trade_in >= item.price {
                         ascension.coins = ascension.coins + trade_in - item.price;
                         ascension.seals[idx] = new_s;
@@ -3963,7 +4082,7 @@ fn draw_power_tray(
         };
         if !replaced {
             let seal = ascension.seals.remove(idx);
-            let gain = seal.sell_value();
+            let gain = seal.sell_value() + sell_bonus;
             ascension.coins += gain;
             ascension.pending_replace_shop_idx = None;
             sounds.play_shop_buy();
@@ -4267,7 +4386,7 @@ impl LayoutProfile {
     }
 }
 
-const APP_VERSION: &str = "v23";
+const APP_VERSION: &str = "v24";
 
 /// Draws a subtle version watermark along the bottom edge of every screen.
 fn draw_version_watermark(sw: f32, sh: f32, state: GameState, layout: LayoutProfile) {
@@ -4322,6 +4441,7 @@ async fn main() {
 
     let mut state = GameState::Menu;
     let mut modal = ActiveModal::None;
+    let mut tutorial_step: usize = 0;
     let mut selected_info_suit: Option<Suit> = None;
     let mut selected_workshop_digit: Option<u8> = None;
     let mut selected_collection_item: Option<CollectionItem> = None;
@@ -5996,6 +6116,10 @@ async fn main() {
                                     &mut particles,
                                     &mut shockwaves,
                                 );
+                                if !meta.ascension_tutorial_done {
+                                    tutorial_step = 0;
+                                    modal = ActiveModal::AscensionTutorial;
+                                }
                             }
                         }
                     } else {
@@ -9431,8 +9555,8 @@ async fn main() {
                     (52.0, 16.0, 80.0)
                 };
                 let card_count = ascension.shop_items.len().max(1);
-                let full_talismans = ascension.talismans.len() >= 4;
-                let full_seals = ascension.seals.len() >= 2;
+                let full_talismans = ascension.talismans.len() >= ascension.max_talisman_slots();
+                let full_seals = ascension.seals.len() >= ascension.max_seal_slots();
                 let full_spells = ascension.spells.len() >= ascension.max_spell_slots();
                 let max_tal_sell = ascension.max_talisman_sell_value();
                 let max_seal_sell = ascension.max_seal_sell_value();
@@ -9524,9 +9648,9 @@ async fn main() {
                     }
                 }
 
-                let gap = if compact_sh { 6.0 } else { 14.0 };
-                let bw = ((sw - 20.0 - gap * 3.0) / 4.0).clamp(62.0, 210.0);
-                let bx = (sw - (bw * 4.0 + gap * 3.0)) * 0.5;
+                let gap = if compact_sh { 6.0 } else { 12.0 };
+                let bw = ((sw - 20.0 - gap * 4.0) / 5.0).clamp(56.0, 190.0);
+                let bx = (sw - (bw * 5.0 + gap * 4.0)) * 0.5;
                 let by = sh - bh - bottom_margin;
 
                 let reroll_lbl = if portrait_sh {
@@ -9555,10 +9679,22 @@ async fn main() {
                     sounds.play_shuffle();
                 }
 
-                draw_radio_button(Rect::new(bx + bw + gap, by, bw, bh), &mut sounds, !input_blocked);
+                let mut guide_btn = Button::new(
+                    Rect::new(bx + bw + gap, by, bw, bh),
+                    if compact_sh || portrait_sh { "Guide ?" } else { "Guide Ascension ?" },
+                    Color::from_rgba(46, 98, 128, 255),
+                );
+                guide_btn.enabled = !input_blocked;
+                if guide_btn.draw_and_check() {
+                    sounds.play_ui_click();
+                    tutorial_step = 0;
+                    modal = ActiveModal::AscensionTutorial;
+                }
+
+                draw_radio_button(Rect::new(bx + (bw + gap) * 2.0, by, bw, bh), &mut sounds, !input_blocked);
 
                 let mut end_btn = Button::new(
-                    Rect::new(bx + (bw + gap) * 2.0, by, bw, bh),
+                    Rect::new(bx + (bw + gap) * 3.0, by, bw, bh),
                     "Terminer",
                     Color::from_rgba(148, 46, 46, 255),
                 );
@@ -9574,7 +9710,7 @@ async fn main() {
                     "Suivant"
                 };
                 let mut next_btn = Button::new(
-                    Rect::new(bx + (bw + gap) * 3.0, by, bw, bh),
+                    Rect::new(bx + (bw + gap) * 4.0, by, bw, bh),
                     if compact_sh { next_lbl } else if ascension.round_in_act == 2 { "Affronter le BOSS !" } else { "Manche suivante" },
                     if ascension.round_in_act == 2 {
                         Color::from_rgba(164, 48, 46, 255)
@@ -9764,6 +9900,27 @@ async fn main() {
                     sounds.play_ui_click();
                     selected_workshop_digit = None;
                     modal = ActiveModal::None;
+                }
+            }
+            ActiveModal::AscensionTutorial => {
+                match draw_ascension_tutorial_modal(tutorial_step) {
+                    TutorialModalAction::None => {}
+                    TutorialModalAction::Prev => {
+                        sounds.play_ui_click();
+                        tutorial_step = tutorial_step.saturating_sub(1);
+                    }
+                    TutorialModalAction::Next => {
+                        sounds.play_ui_click();
+                        tutorial_step = (tutorial_step + 1).min(5);
+                    }
+                    TutorialModalAction::Close => {
+                        sounds.play_ui_click();
+                        if !meta.ascension_tutorial_done {
+                            meta.ascension_tutorial_done = true;
+                            save::save_state(&settings, sounds.enabled, &meta);
+                        }
+                        modal = ActiveModal::None;
+                    }
                 }
             }
             ActiveModal::Confirm(action) => {
@@ -10047,6 +10204,38 @@ mod balance_tests {
         assert!(run.check_board_deadlock_reason(&blocked_board).is_some());
         run.coins = 3;
         assert_eq!(run.check_board_deadlock_reason(&blocked_board), None);
+    }
+
+    #[test]
+    fn vouchers_and_pedagogical_first_shop_work() {
+        let mut rng = Rng::new(7777);
+        let mut meta = MetaProgress::default();
+        // First-time player gets the pedagogical first shop (5 distinct categories)
+        let mut run = AscensionRun::new(AscensionStarter::Equilibre, &mut rng, &meta);
+        assert_eq!(run.shop_items.len(), 5);
+        assert!(matches!(
+            run.shop_items[0].offer,
+            ShopOffer::Talisman(TalismanKind::JadePur, 1)
+        ));
+        assert!(matches!(
+            run.shop_items[2].offer,
+            ShopOffer::RuleSeal(RuleSealKind::Miroir)
+        ));
+
+        // After tutorial, RunVouchers expand slots, shop size, and sell/reroll economy
+        meta.ascension_tutorial_done = true;
+        assert_eq!(run.max_talisman_slots(), 4);
+        assert_eq!(run.max_seal_slots(), 2);
+        run.vouchers.push(RunVoucher::CeintureMaitre);
+        run.vouchers.push(RunVoucher::AutelElargi);
+        run.vouchers.push(RunVoucher::EtalageRoyal);
+        run.vouchers.push(RunVoucher::BourseMarchand);
+        assert_eq!(run.max_talisman_slots(), 5);
+        assert_eq!(run.max_seal_slots(), 3);
+        assert_eq!(run.base_reroll_cost(), 1);
+        assert_eq!(run.sell_bonus(), 1);
+        run.refresh_shop_items(&mut rng, &meta);
+        assert_eq!(run.shop_items.len(), 6);
     }
 }
 
