@@ -76,6 +76,9 @@ pub struct SoundBank {
     ui_click: Option<Sound>,
     shop_buy: Option<Sound>,
     error_thud: Option<Sound>,
+    glass_shatter: Option<Sound>,
+    blast_boom: Option<Sound>,
+    sequence_complete: Option<Sound>,
     radio_tracks: Vec<Option<Sound>>,
 }
 
@@ -112,6 +115,9 @@ impl SoundBank {
     pub fn play_ui_click(&self) {}
     pub fn play_shop_buy(&self) {}
     pub fn play_error(&self) {}
+    pub fn play_glass_shatter(&self) {}
+    pub fn play_blast(&self) {}
+    pub fn play_sequence_complete(&self) {}
 }
 
 #[cfg(any(target_arch = "wasm32", feature = "native-audio"))]
@@ -169,6 +175,9 @@ impl SoundBank {
         let ui_click = load_wav(synth_ui_click()).await;
         let shop_buy = load_wav(synth_shop_buy()).await;
         let error_thud = load_wav(synth_error_thud()).await;
+        let glass_shatter = load_wav(synth_glass_shatter()).await;
+        let blast_boom = load_wav(synth_blast_boom()).await;
+        let sequence_complete = load_wav(synth_sequence_complete()).await;
 
         let radio_tracks = vec![
             load_music_wav(synth_radio_jardin_koto()).await,
@@ -195,6 +204,9 @@ impl SoundBank {
             ui_click,
             shop_buy,
             error_thud,
+            glass_shatter,
+            blast_boom,
+            sequence_complete,
             radio_tracks,
         }
     }
@@ -338,6 +350,18 @@ impl SoundBank {
 
     pub fn play_error(&self) {
         self.play(&self.error_thud, 0.42);
+    }
+
+    pub fn play_glass_shatter(&self) {
+        self.play(&self.glass_shatter, 0.58);
+    }
+
+    pub fn play_blast(&self) {
+        self.play(&self.blast_boom, 0.62);
+    }
+
+    pub fn play_sequence_complete(&self) {
+        self.play(&self.sequence_complete, 0.64);
     }
 }
 
@@ -1316,6 +1340,75 @@ fn synth_boss_phase2() -> Vec<f32> {
             + (TAU * 207.65 * t).sin() * 0.18)
             * swell;
         *slot = slot.tanh() * 0.90;
+    }
+    out
+}
+
+/// Crystalline high-frequency ringing shards + crisp short decay for shattering Glass tiles.
+#[cfg(any(target_arch = "wasm32", feature = "native-audio"))]
+fn synth_glass_shatter() -> Vec<f32> {
+    let dur = 0.52;
+    let len = (dur * SAMPLE_RATE as f32) as usize;
+    let mut out = vec![0.0f32; len];
+    let mut rng: u32 = 0x91A5_57E1;
+    let freqs = [2420.0f32, 3180.0, 3890.0, 4620.0, 5210.0];
+    let offsets = [0.0f32, 0.025, 0.055, 0.095, 0.145];
+    for (i, slot) in out.iter_mut().enumerate() {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let burst_n = noise_sample(&mut rng) * (-t * 22.0).exp() * 0.42;
+        let mut ping = 0.0f32;
+        for (&f, &off) in freqs.iter().zip(offsets.iter()) {
+            if t >= off {
+                let lt = t - off;
+                ping += (TAU * f * lt).sin() * (-lt * 13.5).exp() * 0.16;
+            }
+        }
+        *slot = (burst_n + ping).tanh() * 0.85;
+    }
+    out
+}
+
+/// Punchy sub-bass pitch drop + warm ember crackle for Bomb/Prism zone triggers.
+#[cfg(any(target_arch = "wasm32", feature = "native-audio"))]
+fn synth_blast_boom() -> Vec<f32> {
+    let dur = 0.58;
+    let len = (dur * SAMPLE_RATE as f32) as usize;
+    let mut out = vec![0.0f32; len];
+    let mut rng: u32 = 0xB0AB_C2A7;
+    let mut phase = 0.0f32;
+    let mut lp = 0.0f32;
+    for (i, slot) in out.iter_mut().enumerate() {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let f = 36.0 + 112.0 * (-t * 14.0).exp();
+        phase += TAU * f / SAMPLE_RATE as f32;
+        let sub = phase.sin() * (-t * 6.5).exp() * 0.72;
+        let raw = noise_sample(&mut rng);
+        lp = lp * 0.78 + raw * 0.22;
+        let crackle = lp * (-t * 9.0).exp() * 0.55;
+        *slot = (sub + crackle).tanh() * 0.88;
+    }
+    out
+}
+
+/// Sparkling ascending 4-note pentatonic chime (C5-E5-G5-C6) for completing an Ordered Sequence.
+#[cfg(any(target_arch = "wasm32", feature = "native-audio"))]
+fn synth_sequence_complete() -> Vec<f32> {
+    let dur = 0.78;
+    let len = (dur * SAMPLE_RATE as f32) as usize;
+    let mut out = vec![0.0f32; len];
+    let notes = [523.25f32, 659.25, 783.99, 1046.50];
+    let starts = [0.0f32, 0.075, 0.15, 0.225];
+    for (i, slot) in out.iter_mut().enumerate() {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let mut s = 0.0f32;
+        for (&f, &st) in notes.iter().zip(starts.iter()) {
+            if t >= st {
+                let lt = t - st;
+                let env = (lt / 0.008).min(1.0) * (-lt * 5.2).exp();
+                s += ((TAU * f * lt).sin() * 0.52 + (TAU * f * 2.0 * lt).sin() * 0.18) * env * 0.36;
+            }
+        }
+        *slot = s.tanh() * 0.90;
     }
     out
 }

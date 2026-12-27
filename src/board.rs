@@ -264,6 +264,7 @@ impl TileBag {
             AscensionStarter::Arcaniste => {
                 let mut bag = Self::new_ascension(rng);
                 bag.upgrade_normal_pairs(TileMaterial::Jade, 1, rng);
+                bag.upgrade_normal_pairs(TileMaterial::Glass, 1, rng);
                 bag
             }
         }
@@ -534,20 +535,55 @@ impl TileBag {
 
     /// Returns `(gold_tiles, jade_tiles, joker_tiles)` currently in the bag.
     pub fn material_counts(&self) -> (usize, usize, usize) {
-        let mut gold = 0;
-        let mut jade = 0;
-        let mut joker = 0;
+        let ext = self.material_counts_ext();
+        (ext[0], ext[1], ext[2])
+    }
+
+    /// Returns `[gold, jade, joker, glass, bomb, prism]` tile counts currently in the bag.
+    pub fn material_counts_ext(&self) -> [usize; 6] {
+        let mut counts = [0usize; 6];
         for (a, b) in &self.pairs {
             for s in [a, b] {
                 match s.material {
-                    TileMaterial::Gold => gold += 1,
-                    TileMaterial::Jade => jade += 1,
-                    TileMaterial::Joker => joker += 1,
+                    TileMaterial::Gold => counts[0] += 1,
+                    TileMaterial::Jade => counts[1] += 1,
+                    TileMaterial::Joker => counts[2] += 1,
+                    TileMaterial::Glass => counts[3] += 1,
+                    TileMaterial::Bomb => counts[4] += 1,
+                    TileMaterial::Prism => counts[5] += 1,
                     TileMaterial::Normal | TileMaterial::Stone => {}
                 }
             }
         }
-        (gold, jade, joker)
+        counts
+    }
+
+    /// Shatters one `Glass` pair (matching `kind` first, or any `Glass` pair as fallback),
+    /// reverting it to `Normal` so the 26-pair bag invariant is preserved.
+    pub fn shatter_glass_pair(&mut self, kind: TileKind) -> bool {
+        if let Some((a, b)) = self
+            .pairs
+            .iter_mut()
+            .find(|(a, b)| a.material == TileMaterial::Glass && b.material == TileMaterial::Glass && a.kind == kind)
+        {
+            a.material = TileMaterial::Normal;
+            b.material = TileMaterial::Normal;
+            return true;
+        }
+        if let Some((a, b)) = self
+            .pairs
+            .iter_mut()
+            .find(|(a, b)| a.material == TileMaterial::Glass || b.material == TileMaterial::Glass)
+        {
+            if a.material == TileMaterial::Glass {
+                a.material = TileMaterial::Normal;
+            }
+            if b.material == TileMaterial::Glass {
+                b.material = TileMaterial::Normal;
+            }
+            return true;
+        }
+        false
     }
 }
 
@@ -940,6 +976,84 @@ impl Board {
             .count() as i32
     }
 
+    /// Returns active non-Stone tile indices within `radius_xy` half-tile units and `|dz| <= 1` of `center`.
+    pub fn aoe_neighbor_indices(&self, center: TilePos, radius_xy: i32) -> Vec<usize> {
+        self.tiles
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| {
+                if !t.active || t.material == TileMaterial::Stone || t.pos == center {
+                    return None;
+                }
+                let dx = (t.pos.x - center.x).abs();
+                let dy = (t.pos.y - center.y).abs();
+                let dz = (t.pos.z - center.z).abs();
+                if dx <= radius_xy && dy <= radius_xy && dz <= 1 {
+                    Some(i)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// Collects all unique active non-Stone neighbors within `radius_xy` of any center in `centers`,
+    /// scorching up to `max_gold` `Normal` neighbors into `TileMaterial::Gold`.
+    /// Returns `(all_hit_positions, scorched_to_gold_positions)`.
+    pub fn blast_scorch_neighbors(
+        &mut self,
+        centers: &[TilePos],
+        radius_xy: i32,
+        max_gold: usize,
+    ) -> (Vec<TilePos>, Vec<TilePos>) {
+        let mut hit_indices: Vec<usize> = Vec::new();
+        for &c in centers {
+            for idx in self.aoe_neighbor_indices(c, radius_xy) {
+                if !hit_indices.contains(&idx) {
+                    hit_indices.push(idx);
+                }
+            }
+        }
+        let all_positions: Vec<TilePos> = hit_indices.iter().map(|&i| self.tiles[i].pos).collect();
+        let mut normal_hits: Vec<usize> = hit_indices
+            .iter()
+            .copied()
+            .filter(|&i| self.tiles[i].material == TileMaterial::Normal)
+            .collect();
+        self.rng.shuffle(&mut normal_hits);
+        let scorch_n = max_gold.min(normal_hits.len());
+        let mut gold_positions = Vec::with_capacity(scorch_n);
+        for &idx in &normal_hits[..scorch_n] {
+            self.tiles[idx].material = TileMaterial::Gold;
+            gold_positions.push(self.tiles[idx].pos);
+        }
+        (all_positions, gold_positions)
+    }
+
+    /// Collects all unique active non-Stone neighbors within `radius_xy` of any center in `centers`,
+    /// returning `(neighbor_positions, same_suit_count)`.
+    pub fn prism_resonance_neighbors(
+        &self,
+        centers: &[TilePos],
+        target_suit: Suit,
+        radius_xy: i32,
+    ) -> (Vec<TilePos>, usize) {
+        let mut hit_indices: Vec<usize> = Vec::new();
+        for &c in centers {
+            for idx in self.aoe_neighbor_indices(c, radius_xy) {
+                if !hit_indices.contains(&idx) {
+                    hit_indices.push(idx);
+                }
+            }
+        }
+        let positions: Vec<TilePos> = hit_indices.iter().map(|&i| self.tiles[i].pos).collect();
+        let same_suit = hit_indices
+            .iter()
+            .filter(|&&i| self.tiles[i].kind.suit() == target_suit)
+            .count();
+        (positions, same_suit)
+    }
+
     /// Counts active playable tiles per suit in `Suit::all()` order (skips Stone obstacles).
     pub fn remaining_by_suit(&self) -> [usize; 6] {
         let mut counts = [0usize; 6];
@@ -1149,7 +1263,10 @@ impl Board {
             let tb = self.tiles[b];
             let mat_bonus = |m: TileMaterial| match m {
                 TileMaterial::Gold => 80,
+                TileMaterial::Bomb => 78,
+                TileMaterial::Glass => 74,
                 TileMaterial::Joker if !jokers_disabled => 70,
+                TileMaterial::Prism => 65,
                 TileMaterial::Jade => 40,
                 _ => 0,
             };
@@ -3010,5 +3127,43 @@ mod tests {
         let mirror_board = Board::from_saved_tiles(vec![b1, c2], 1);
         assert!(!mirror_board.has_any_possible_match_ext(false, false, false));
         assert!(mirror_board.has_any_possible_match_ext(true, false, false));
+    }
+
+    #[test]
+    fn glass_shatter_preserves_bag_size() {
+        let mut rng = Rng::new(20020);
+        let mut bag = TileBag::new_ascension(&mut rng);
+        let added = bag.upgrade_normal_pairs(TileMaterial::Glass, 2, &mut rng);
+        assert_eq!(added, 2);
+        let glass_before = bag.material_counts_ext()[3];
+        assert_eq!(glass_before, 4);
+        let glass_kind = bag
+            .pairs
+            .iter()
+            .find(|(a, _)| a.material == TileMaterial::Glass)
+            .unwrap()
+            .0
+            .kind;
+        assert!(bag.shatter_glass_pair(glass_kind));
+        assert_eq!(bag.pairs.len(), 26);
+        assert_eq!(bag.material_counts_ext()[3], 2);
+    }
+
+    #[test]
+    fn aoe_blast_radius_finds_neighbors_and_scorches_gold() {
+        let layout = ascension_layout();
+        let mut board = Board::new(&layout, 20202);
+        let center_pos = board
+            .tiles
+            .iter()
+            .find(|t| t.pos.z == 0 && !board.aoe_neighbor_indices(t.pos, 3).is_empty())
+            .expect("should find tile with neighbors")
+            .pos;
+        let rem_before = board.remaining_count();
+        let (hits, golds) = board.blast_scorch_neighbors(&[center_pos], 3, 2);
+        assert!(!hits.is_empty());
+        assert!(!golds.is_empty());
+        assert!(golds.len() <= 2);
+        assert_eq!(board.remaining_count(), rem_before);
     }
 }

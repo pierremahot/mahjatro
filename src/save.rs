@@ -897,6 +897,7 @@ pub struct SavedAscensionRun {
     pub shop_items: Vec<ShopItem>,
     pub reroll_cost: i32,
     pub level_won: bool,
+    pub rollback_used_in_act: bool,
     pub board_tiles: Vec<BoardTile>,
     pub architect_slots: [Option<TileSpec>; ARCHITECT_COLS * ARCHITECT_ROWS],
     pub architect_draw_pile: Vec<TileSpec>,
@@ -988,6 +989,9 @@ fn encode_material(mat: TileMaterial) -> char {
         TileMaterial::Jade => 'J',
         TileMaterial::Joker => 'K',
         TileMaterial::Stone => 'S',
+        TileMaterial::Glass => 'V',
+        TileMaterial::Bomb => 'B',
+        TileMaterial::Prism => 'P',
     }
 }
 
@@ -998,6 +1002,9 @@ fn decode_material(ch: char) -> Option<TileMaterial> {
         'J' => Some(TileMaterial::Jade),
         'K' => Some(TileMaterial::Joker),
         'S' => Some(TileMaterial::Stone),
+        'V' => Some(TileMaterial::Glass),
+        'B' => Some(TileMaterial::Bomb),
+        'P' => Some(TileMaterial::Prism),
         _ => None,
     }
 }
@@ -1061,6 +1068,9 @@ fn encode_shop_item(item: &ShopItem) -> String {
         ShopOffer::Spell(sp) => format!("Spell:{}", spell_key(sp)),
         ShopOffer::UpgradeBagGold => "UpgradeBagGold".to_string(),
         ShopOffer::UpgradeBagJade => "UpgradeBagJade".to_string(),
+        ShopOffer::UpgradeBagGlass => "UpgradeBagGlass".to_string(),
+        ShopOffer::UpgradeBagBomb => "UpgradeBagBomb".to_string(),
+        ShopOffer::UpgradeBagPrism => "UpgradeBagPrism".to_string(),
         ShopOffer::AddJokerPair => "AddJokerPair".to_string(),
         ShopOffer::PruneBag { remove, focus } => {
             format!("PruneBag:{}:{}", suit_key(remove), suit_key(focus))
@@ -1095,6 +1105,9 @@ fn decode_shop_item(tok: &str) -> Option<ShopItem> {
         ["Spell", sp] => ShopOffer::Spell(spell_from_token(sp)?),
         ["UpgradeBagGold"] => ShopOffer::UpgradeBagGold,
         ["UpgradeBagJade"] => ShopOffer::UpgradeBagJade,
+        ["UpgradeBagGlass"] => ShopOffer::UpgradeBagGlass,
+        ["UpgradeBagBomb"] => ShopOffer::UpgradeBagBomb,
+        ["UpgradeBagPrism"] => ShopOffer::UpgradeBagPrism,
         ["AddJokerPair"] => ShopOffer::AddJokerPair,
         ["PruneBag", r, f] => ShopOffer::PruneBag {
             remove: suit_from_key(r)?,
@@ -1243,6 +1256,7 @@ pub fn serialize_run(run: &SavedAscensionRun) -> String {
          shop_items={shop_items}\n\
          reroll_cost={}\n\
          level_won={}\n\
+         rollback_used_in_act={}\n\
          board_tiles={board_tiles}\n\
          architect_slots={arch_slots}\n\
          architect_draw_pile={arch_draw}\n\
@@ -1282,6 +1296,7 @@ pub fn serialize_run(run: &SavedAscensionRun) -> String {
         u8::from(run.boss_phase2_triggered),
         run.reroll_cost,
         u8::from(run.level_won),
+        u8::from(run.rollback_used_in_act),
     )
 }
 
@@ -1328,6 +1343,7 @@ pub fn deserialize_run(raw: &str) -> Option<SavedAscensionRun> {
     let mut forge_pair_counter = 0usize;
     let mut cascade_streak = 0i32;
     let mut boss_phase2_triggered = false;
+    let mut rollback_used_in_act = false;
     let mut shop_items = Vec::new();
     let mut reroll_cost = 2i32;
     let mut level_won = false;
@@ -1522,6 +1538,9 @@ pub fn deserialize_run(raw: &str) -> Option<SavedAscensionRun> {
                     }
                 }
             }
+            "rollback_used_in_act" => {
+                rollback_used_in_act = val == "1";
+            }
             _ => {}
         }
     }
@@ -1582,6 +1601,7 @@ pub fn deserialize_run(raw: &str) -> Option<SavedAscensionRun> {
         shop_items,
         reroll_cost,
         level_won,
+        rollback_used_in_act,
         board_tiles,
         architect_slots,
         architect_draw_pile,
@@ -1891,6 +1911,7 @@ seen_spells=EclipseRouge,SortInconnu
             shop_items,
             reroll_cost: 3,
             level_won: false,
+            rollback_used_in_act: false,
             board_tiles: tiles,
             architect_slots: [None; ARCHITECT_COLS * ARCHITECT_ROWS],
             architect_draw_pile: Vec::new(),

@@ -250,6 +250,12 @@ pub enum TileMaterial {
     Jade,
     /// Wildcard tile: matches any free tile and preserves combo.
     Joker,
+    /// Fragile crystalline tile: x2 Mult per Glass tile, 25% shatter chance on score.
+    Glass,
+    /// Explosive tile: Blast Radius AoE (+25 Base/neighbor, scorches up to 2 neighbors to Gold).
+    Bomb,
+    /// Resonant prism tile: AoE zone (+1 Mult/neighbor, +1 extra per same-suit neighbor).
+    Prism,
     /// Permanent unremovable stone obstacle (Classic Journey & Daily).
     Stone,
 }
@@ -261,6 +267,9 @@ impl TileMaterial {
             TileMaterial::Gold => Some("OR"),
             TileMaterial::Jade => Some("JD"),
             TileMaterial::Joker => Some("?"),
+            TileMaterial::Glass => Some("VRR"),
+            TileMaterial::Bomb => Some("BOM"),
+            TileMaterial::Prism => Some("PRS"),
         }
     }
 }
@@ -565,6 +574,12 @@ pub fn draw_tile_25d(
             TileMaterial::Jade => Color::from_rgba(176, 246, 204, 255),
             // Luminous pearl-gold ivory for Joker so the 4-suit emblem pops!
             TileMaterial::Joker => Color::from_rgba(255, 246, 218, 255),
+            // Icy crystalline glass tint
+            TileMaterial::Glass => Color::from_rgba(182, 238, 255, 255),
+            // Warm ember-crimson glow for Bomb tiles
+            TileMaterial::Bomb => Color::from_rgba(255, 178, 138, 255),
+            // Iridescent amethyst-cyan for Prism tiles
+            TileMaterial::Prism => Color::from_rgba(214, 186, 255, 255),
             TileMaterial::Stone => Color::from_rgba(92, 98, 96, 255),
         }
     };
@@ -669,13 +684,67 @@ pub fn draw_tile_25d(
                     g_col,
                 );
             }
+        } else if material == TileMaterial::Glass && is_free {
+            // Crystalline specular diagonal streak + subtle corner glint
+            let g_col = Color::from_rgba(230, 252, 255, 165);
+            draw_line(
+                face.x + face.w * 0.14,
+                face.y + face.h * 0.08,
+                face.x + face.w * 0.42,
+                face.y + face.h * 0.56,
+                4.5,
+                g_col,
+            );
+            draw_line(
+                face.x + face.w * 0.54,
+                face.y + face.h * 0.12,
+                face.x + face.w * 0.78,
+                face.y + face.h * 0.48,
+                2.5,
+                Color::from_rgba(240, 255, 255, 130),
+            );
+            // Subtle fracture hairline hint at bottom-left
+            draw_line(
+                face.x + face.w * 0.12,
+                face.y + face.h * 0.84,
+                face.x + face.w * 0.28,
+                face.y + face.h * 0.72,
+                1.5,
+                Color::from_rgba(200, 244, 255, 160),
+            );
+        } else if material == TileMaterial::Bomb && is_free {
+            let pulse = (get_time() as f32 * 4.2 + face.x * 0.02).sin() * 0.5 + 0.5;
+            let cx = face.x + face.w * 0.5;
+            let cy = face.y + face.h * 0.5;
+            let r = face.w.min(face.h) * (0.34 + pulse * 0.08);
+            draw_circle_lines(
+                cx,
+                cy,
+                r,
+                2.0,
+                Color::from_rgba(255, 98, 42, (120.0 + pulse * 100.0) as u8),
+            );
+        } else if material == TileMaterial::Prism && is_free {
+            let pulse = (get_time() as f32 * 3.1 + face.y * 0.02).sin() * 0.5 + 0.5;
+            let cx = face.x + face.w * 0.5;
+            let cy = face.y + face.h * 0.5;
+            let r = face.w.min(face.h) * (0.36 + pulse * 0.06);
+            draw_poly_lines(
+                cx,
+                cy,
+                4,
+                r,
+                45.0,
+                2.0,
+                Color::from_rgba(128, 232, 255, (115.0 + pulse * 95.0) as u8),
+            );
         }
 
-        // Material tag in bottom-right corner for Gold / Jade tiles
+        // Material tag in bottom-right corner for special tiles
         if let Some(tag) = material.badge() {
-            let mfs = (face.w * 0.24).clamp(11.0, 19.0);
+            let mfs = (face.w * 0.21).clamp(10.0, 17.0);
             let md = measure_text(tag, None, mfs as u16, 1.0);
-            let pw = md.width + 9.0;
+            let pw = md.width + 8.0;
             let ph = md.height + 5.0;
             let bx = face.x + face.w - pw - face.w * 0.05;
             let by = face.y + face.h - ph - face.h * 0.05;
@@ -685,10 +754,22 @@ pub fn draw_tile_25d(
                     Color::from_rgba(255, 226, 98, 255),
                 ),
                 TileMaterial::Jade => (Color::from_rgba(22, 148, 86, 242), WHITE),
+                TileMaterial::Glass => (
+                    Color::from_rgba(28, 128, 168, 245),
+                    Color::from_rgba(226, 252, 255, 255),
+                ),
+                TileMaterial::Bomb => (
+                    Color::from_rgba(178, 42, 24, 248),
+                    Color::from_rgba(255, 224, 118, 255),
+                ),
+                TileMaterial::Prism => (
+                    Color::from_rgba(118, 44, 188, 245),
+                    Color::from_rgba(162, 244, 255, 255),
+                ),
                 _ => (Color::from_rgba(128, 48, 182, 242), WHITE),
             };
             draw_rectangle(bx, by, pw, ph, bg);
-            draw_text(tag, bx + 4.5, by + ph - 4.0, mfs, fg);
+            draw_text(tag, bx + 4.0, by + ph - 4.0, mfs, fg);
         }
     }
 
@@ -707,6 +788,18 @@ pub fn draw_tile_25d(
             TileMaterial::Joker => (
                 Color::from_rgba(196, 128, 242, if is_free { 235 } else { 120 }),
                 2.6,
+            ),
+            TileMaterial::Glass => (
+                Color::from_rgba(132, 232, 255, if is_free { 245 } else { 125 }),
+                2.8,
+            ),
+            TileMaterial::Bomb => (
+                Color::from_rgba(255, 108, 46, if is_free { 250 } else { 130 }),
+                3.0,
+            ),
+            TileMaterial::Prism => (
+                Color::from_rgba(192, 118, 255, if is_free { 245 } else { 125 }),
+                2.8,
             ),
             TileMaterial::Normal | TileMaterial::Stone => (BLANK, 1.0),
         };

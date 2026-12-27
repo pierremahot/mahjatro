@@ -1076,6 +1076,9 @@ impl UnlockCondition {
 pub enum SpecialTileCodex {
     TuileOr,
     TuileJade,
+    TuileVerre,
+    TuileBombe,
+    TuilePrisme,
     JokerUniversel,
     JokerOr,
     JokerJade,
@@ -1083,10 +1086,13 @@ pub enum SpecialTileCodex {
 }
 
 impl SpecialTileCodex {
-    pub fn all() -> [SpecialTileCodex; 6] {
+    pub fn all() -> [SpecialTileCodex; 9] {
         [
             SpecialTileCodex::TuileOr,
             SpecialTileCodex::TuileJade,
+            SpecialTileCodex::TuileVerre,
+            SpecialTileCodex::TuileBombe,
+            SpecialTileCodex::TuilePrisme,
             SpecialTileCodex::JokerUniversel,
             SpecialTileCodex::JokerOr,
             SpecialTileCodex::JokerJade,
@@ -1098,6 +1104,9 @@ impl SpecialTileCodex {
         match self {
             SpecialTileCodex::TuileOr => "Tuile d'Or",
             SpecialTileCodex::TuileJade => "Tuile de Jade",
+            SpecialTileCodex::TuileVerre => "Tuile de Verre",
+            SpecialTileCodex::TuileBombe => "Tuile Bombe",
+            SpecialTileCodex::TuilePrisme => "Tuile Prisme",
             SpecialTileCodex::JokerUniversel => "Joker Universel",
             SpecialTileCodex::JokerOr => "Joker d'Or",
             SpecialTileCodex::JokerJade => "Joker de Jade",
@@ -1109,6 +1118,9 @@ impl SpecialTileCodex {
         match self {
             SpecialTileCodex::TuileOr => "OR",
             SpecialTileCodex::TuileJade => "JADE",
+            SpecialTileCodex::TuileVerre => "VERRE",
+            SpecialTileCodex::TuileBombe => "BOMBE",
+            SpecialTileCodex::TuilePrisme => "PRISME",
             SpecialTileCodex::JokerUniversel => "JOKER",
             SpecialTileCodex::JokerOr => "J-OR",
             SpecialTileCodex::JokerJade => "J-JADE",
@@ -1120,6 +1132,9 @@ impl SpecialTileCodex {
         match self {
             SpecialTileCodex::TuileOr => CardRarity::Rare,
             SpecialTileCodex::TuileJade => CardRarity::Rare,
+            SpecialTileCodex::TuileVerre => CardRarity::Rare,
+            SpecialTileCodex::TuileBombe => CardRarity::Epique,
+            SpecialTileCodex::TuilePrisme => CardRarity::Epique,
             SpecialTileCodex::JokerUniversel => CardRarity::Epique,
             SpecialTileCodex::JokerOr => CardRarity::Legendaire,
             SpecialTileCodex::JokerJade => CardRarity::Legendaire,
@@ -1131,6 +1146,9 @@ impl SpecialTileCodex {
         match self {
             SpecialTileCodex::TuileOr => "Paire OR: double la Base (x2) et rapporte +2 Pieces par tuile OR.",
             SpecialTileCodex::TuileJade => "Tant qu'une tuile Jade reste sur le plateau, chaque paire gagne +1 Mult.",
+            SpecialTileCodex::TuileVerre => "x2 Mult par tuile Verre jouee. 25% de chance de SE BRISER apres le score !",
+            SpecialTileCodex::TuileBombe => "Zone rayon 3: +25 Base par voisin et transforme jusqu'a 2 voisins en OR.",
+            SpecialTileCodex::TuilePrisme => "Zone rayon 3: +1 Mult par voisin (+1 bonus si meme famille).",
             SpecialTileCodex::JokerUniversel => "S'associe avec N'IMPORTE quelle tuile libre et augmente toujours le Combo !",
             SpecialTileCodex::JokerOr => "Synergie ultime: Joker universel + effet OR (achete via Boutique sur un sac dore).",
             SpecialTileCodex::JokerJade => "Synergie rare: garde son bonus +1 Mult passif tout en restant un Joker libre.",
@@ -1142,6 +1160,9 @@ impl SpecialTileCodex {
         match self {
             SpecialTileCodex::TuileOr => "Avec Miroir d'Or et Alchimie, une paire OR peut declencher un tour explosif.",
             SpecialTileCodex::TuileJade => "Retirez vos tuiles Jade en DERNIER pour profiter de leur bonus passif toute la manche.",
+            SpecialTileCodex::TuileVerre => "Risque/Recompense pur : si elle se brise, elle redevient Normale dans votre Sac.",
+            SpecialTileCodex::TuileBombe => "Survolez une Bombe pour voir sa zone d'explosion orange avant de la jouer !",
+            SpecialTileCodex::TuilePrisme => "Survolez un Prisme pour visualiser ses voisins de resonance violette.",
             SpecialTileCodex::JokerUniversel => "Attention au Boss Oeil de Verite (Juge) qui neutralise tous les Jokers !",
             SpecialTileCodex::JokerOr => "Associez-le a Couronne du Chaos et Echo Joker pour des combos massifs.",
             SpecialTileCodex::JokerJade => "Aide a stabiliser les debuts de manche difficiles dans les Actes avances.",
@@ -1153,6 +1174,9 @@ impl SpecialTileCodex {
         match self {
             SpecialTileCodex::TuileOr => Color::from_rgba(228, 178, 36, 255),
             SpecialTileCodex::TuileJade => Color::from_rgba(40, 178, 102, 255),
+            SpecialTileCodex::TuileVerre => Color::from_rgba(118, 224, 255, 255),
+            SpecialTileCodex::TuileBombe => Color::from_rgba(255, 112, 48, 255),
+            SpecialTileCodex::TuilePrisme => Color::from_rgba(192, 116, 255, 255),
             SpecialTileCodex::JokerUniversel => Color::from_rgba(168, 78, 224, 255),
             SpecialTileCodex::JokerOr => Color::from_rgba(255, 206, 56, 255),
             SpecialTileCodex::JokerJade => Color::from_rgba(52, 212, 168, 255),
@@ -2458,6 +2482,9 @@ pub enum ShopOffer {
     Spell(SpellKind),
     UpgradeBagGold,
     UpgradeBagJade,
+    UpgradeBagGlass,
+    UpgradeBagBomb,
+    UpgradeBagPrism,
     AddJokerPair,
     PruneBag {
         remove: Suit,
@@ -2613,6 +2640,236 @@ fn draw_schema_pill(cx: f32, cy: f32, text: &str, bg: Color, fg: Color, fs: f32)
     );
 }
 
+/// Ordered 3-step combo quest requirement ("Sequence Imperiale").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SequenceReq {
+    Suit(Suit),
+    AnyEven,
+    AnyOdd,
+    HigherDigit,
+    LowerDigit,
+    AnySpecial,
+}
+
+impl SequenceReq {
+    pub fn label(self) -> &'static str {
+        match self {
+            SequenceReq::Suit(s) => s.label(),
+            SequenceReq::AnyEven => "PAIR",
+            SequenceReq::AnyOdd => "IMP.",
+            SequenceReq::HigherDigit => "> #",
+            SequenceReq::LowerDigit => "< #",
+            SequenceReq::AnySpecial => "SPEC",
+        }
+    }
+}
+
+/// Active ordered 3-step combo quest rewarding bonus Mult & Coins when executed in order.
+#[derive(Clone, Copy, Debug)]
+pub struct OrderedSequence {
+    pub steps: [SequenceReq; 3],
+    pub progress: usize,
+    pub last_digit: Option<u8>,
+    pub reward_mult_tenths: i64,
+    pub reward_coins: i32,
+}
+
+impl OrderedSequence {
+    pub fn matches_step(&self, step_idx: usize, suit: Suit, digit: Option<u8>, has_special: bool) -> bool {
+        let Some(&req) = self.steps.get(step_idx) else {
+            return false;
+        };
+        match req {
+            SequenceReq::Suit(s) => suit == s,
+            SequenceReq::AnyEven => digit.is_some_and(|d| d % 2 == 0),
+            SequenceReq::AnyOdd => digit.is_some_and(|d| d % 2 == 1),
+            SequenceReq::HigherDigit => match (self.last_digit, digit) {
+                (Some(prev), Some(cur)) => cur > prev,
+                (_, Some(_)) => step_idx == 0,
+                _ => false,
+            },
+            SequenceReq::LowerDigit => match (self.last_digit, digit) {
+                (Some(prev), Some(cur)) => cur < prev,
+                (_, Some(_)) => step_idx == 0,
+                _ => false,
+            },
+            SequenceReq::AnySpecial => has_special,
+        }
+    }
+
+    /// Advances the ordered sequence with a move. Returns `true` when step 3 completes!
+    pub fn advance(&mut self, suit: Suit, digit: Option<u8>, has_special: bool) -> bool {
+        if self.matches_step(self.progress, suit, digit, has_special) {
+            self.progress += 1;
+            if let Some(d) = digit {
+                self.last_digit = Some(d);
+            }
+            if self.progress >= 3 {
+                self.progress = 0;
+                self.last_digit = None;
+                return true;
+            }
+            return false;
+        }
+        // Smart recovery: if this move matches step 0, immediately start a fresh attempt at progress=1
+        self.last_digit = None;
+        if self.matches_step(0, suit, digit, has_special) {
+            self.progress = 1;
+            self.last_digit = digit;
+        } else {
+            self.progress = 0;
+        }
+        false
+    }
+}
+
+/// Draws a compact visual schema strip for the active 3-step `OrderedSequence`.
+pub fn draw_sequence_strip(assets: &TileAssets, seq: &OrderedSequence, rect: Rect, compact: bool) {
+    draw_rectangle(rect.x, rect.y, rect.w, rect.h, Color::from_rgba(14, 30, 24, 232));
+    draw_rectangle_lines(
+        rect.x,
+        rect.y,
+        rect.w,
+        rect.h,
+        1.5,
+        Color::from_rgba(222, 182, 74, 195),
+    );
+
+    let pad_x = if compact { 6.0 } else { 10.0 };
+    let lbl = if compact { "SEQ" } else { "SEQ." };
+    let lbl_fs = if compact { 12.0 } else { 15.0 };
+    let ld = measure_text(lbl, None, lbl_fs as u16, 1.0);
+    draw_text(
+        lbl,
+        rect.x + pad_x,
+        rect.y + rect.h * 0.5 + lbl_fs * 0.34,
+        lbl_fs,
+        Color::from_rgba(255, 218, 98, 245),
+    );
+
+    let mult_txt = format!(
+        "x{:.1} +{}P",
+        seq.reward_mult_tenths as f32 * 0.1,
+        seq.reward_coins
+    );
+    let rfs = if compact { 12.0 } else { 15.0 };
+    let rd = measure_text(&mult_txt, None, rfs as u16, 1.0);
+    let rx = rect.x + rect.w - rd.width - pad_x;
+    draw_text(
+        &mult_txt,
+        rx,
+        rect.y + rect.h * 0.5 + rfs * 0.34,
+        rfs,
+        Color::from_rgba(142, 242, 178, 248),
+    );
+
+    let avail_x = rect.x + pad_x + ld.width + if compact { 8.0 } else { 12.0 };
+    let avail_w = (rx - avail_x - if compact { 8.0 } else { 12.0 }).max(90.0);
+    let arrow_len = if compact { 11.0 } else { 16.0 };
+    let node_w = ((avail_w - arrow_len * 2.0 - 12.0) / 3.0).clamp(26.0, 56.0);
+    let node_h = (rect.h - 6.0).clamp(22.0, 34.0);
+    let total_nodes_w = node_w * 3.0 + arrow_len * 2.0 + 12.0;
+    let start_x = avail_x + (avail_w - total_nodes_w) * 0.5;
+    let cy = rect.y + rect.h * 0.5;
+    let pulse = (get_time() as f32 * 5.0).sin() * 0.5 + 0.5;
+
+    for (i, &req) in seq.steps.iter().enumerate() {
+        let nx = start_x + i as f32 * (node_w + arrow_len + 6.0);
+        let nr = Rect::new(nx, cy - node_h * 0.5, node_w, node_h);
+        let done = i < seq.progress;
+        let current = i == seq.progress;
+
+        let n_bg = if done {
+            Color::from_rgba(28, 92, 58, 240)
+        } else if current {
+            Color::from_rgba(54, 48, 24, 245)
+        } else {
+            Color::from_rgba(24, 38, 34, 220)
+        };
+        let n_border = if done {
+            Color::from_rgba(92, 238, 152, 255)
+        } else if current {
+            Color::from_rgba(255, (196.0 + pulse * 48.0) as u8, 62, 255)
+        } else {
+            Color::from_rgba(120, 146, 134, 155)
+        };
+        draw_rectangle(nr.x, nr.y, nr.w, nr.h, n_bg);
+        draw_rectangle_lines(nr.x, nr.y, nr.w, nr.h, if current { 2.2 } else { 1.2 }, n_border);
+
+        match req {
+            SequenceReq::Suit(s) => {
+                let th = (nr.h - 4.0).clamp(16.0, 28.0);
+                let tw = th / 1.28;
+                draw_mini_suit_tile(
+                    assets,
+                    s,
+                    TileMaterial::Normal,
+                    Rect::new(nr.x + (nr.w - tw) * 0.5, nr.y + (nr.h - th) * 0.5, tw, th),
+                );
+            }
+            _ => {
+                let t = req.label();
+                let mut fs = if compact { 11.0f32 } else { 13.0f32 };
+                while fs > 9.0 && measure_text(t, None, fs as u16, 1.0).width > nr.w - 4.0 {
+                    fs -= 1.0;
+                }
+                let td = measure_text(t, None, fs as u16, 1.0);
+                let fg = match req {
+                    SequenceReq::AnyEven => Color::from_rgba(116, 218, 255, 255),
+                    SequenceReq::AnyOdd => Color::from_rgba(255, 168, 128, 255),
+                    SequenceReq::HigherDigit | SequenceReq::LowerDigit => {
+                        Color::from_rgba(255, 226, 112, 255)
+                    }
+                    SequenceReq::AnySpecial => Color::from_rgba(222, 168, 255, 255),
+                    SequenceReq::Suit(_) => WHITE,
+                };
+                draw_text(
+                    t,
+                    nr.x + (nr.w - td.width) * 0.5,
+                    nr.y + nr.h * 0.5 + fs * 0.34,
+                    fs,
+                    fg,
+                );
+            }
+        }
+
+        if done {
+            // Tiny emerald checkmark corner badge
+            let bx = nr.x + nr.w - 8.0;
+            let by = nr.y + 7.0;
+            draw_circle(bx, by, 6.0, Color::from_rgba(32, 168, 92, 255));
+            draw_line(bx - 3.0, by, bx - 0.8, by + 2.5, 1.8, WHITE);
+            draw_line(bx - 0.8, by + 2.5, bx + 3.2, by - 2.5, 1.8, WHITE);
+        }
+
+        if i < 2 {
+            let ax = nr.x + nr.w + 3.0 + arrow_len * 0.5;
+            draw_schema_arrow(
+                ax,
+                cy,
+                arrow_len,
+                if done {
+                    Color::from_rgba(98, 238, 152, 240)
+                } else {
+                    Color::from_rgba(232, 198, 86, 200)
+                },
+            );
+        }
+    }
+}
+
+/// Context controlling affordability and strategic trade-in replacement display on a Shop card.
+#[derive(Clone, Copy, Debug)]
+pub struct ShopCardContext {
+    pub coins: i32,
+    pub talisman_slots_full: bool,
+    pub seal_slots_full: bool,
+    pub spell_slots_full: bool,
+    pub max_talisman_sell: i32,
+    pub max_seal_sell: i32,
+    pub is_pending_replace: bool,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ShopItem {
     pub offer: ShopOffer,
@@ -2621,22 +2878,30 @@ pub struct ShopItem {
 }
 
 impl ShopItem {
-    pub fn draw_card(
-        &self,
-        assets: &TileAssets,
-        rect: Rect,
-        coins: i32,
-        talisman_slots_full: bool,
-        seal_slots_full: bool,
-        spell_slots_full: bool,
-    ) -> bool {
+    pub fn draw_card(&self, assets: &TileAssets, rect: Rect, ctx: ShopCardContext) -> bool {
         let (mx, my) = mouse_position();
         let hovered = rect.contains(Vec2::new(mx, my));
-        let slot_full = matches!(self.offer, ShopOffer::Talisman(_, 1)) && talisman_slots_full
-            || matches!(self.offer, ShopOffer::RuleSeal(_)) && seal_slots_full
-            || matches!(self.offer, ShopOffer::Spell(_)) && spell_slots_full;
-        let can_afford = coins >= self.price;
-        let disabled = self.sold || slot_full || !can_afford;
+        let is_talisman_new = matches!(self.offer, ShopOffer::Talisman(_, 1));
+        let is_seal = matches!(self.offer, ShopOffer::RuleSeal(_));
+        let is_replace_candidate = (is_talisman_new && ctx.talisman_slots_full)
+            || (is_seal && ctx.seal_slots_full);
+        let trade_in = if is_talisman_new && ctx.talisman_slots_full {
+            ctx.max_talisman_sell
+        } else if is_seal && ctx.seal_slots_full {
+            ctx.max_seal_sell
+        } else {
+            0
+        };
+        let slot_full_blocked = matches!(self.offer, ShopOffer::Spell(_)) && ctx.spell_slots_full;
+        let can_afford = ctx.coins >= self.price;
+        let can_afford_with_replace = ctx.coins + trade_in >= self.price;
+        let disabled = self.sold
+            || slot_full_blocked
+            || if is_replace_candidate {
+                !can_afford_with_replace
+            } else {
+                !can_afford
+            };
         let clicked = hovered && !disabled && is_mouse_button_pressed(MouseButton::Left);
 
         let is_schema_card = matches!(
@@ -2645,6 +2910,9 @@ impl ShopItem {
                 | ShopOffer::DigitBoost { .. }
                 | ShopOffer::UpgradeBagGold
                 | ShopOffer::UpgradeBagJade
+                | ShopOffer::UpgradeBagGlass
+                | ShopOffer::UpgradeBagBomb
+                | ShopOffer::UpgradeBagPrism
                 | ShopOffer::AddJokerPair
                 | ShopOffer::PruneBag { .. }
                 | ShopOffer::SwitchDigit { .. }
@@ -2710,6 +2978,24 @@ impl ShopItem {
                 "1p | +1 Mult".to_string(),
                 Color::from_rgba(28, 162, 92, 255),
             ),
+            ShopOffer::UpgradeBagGlass => (
+                "Verre".to_string(),
+                "Sac".to_string(),
+                "2p | x2M (25% bris)".to_string(),
+                Color::from_rgba(92, 212, 255, 255),
+            ),
+            ShopOffer::UpgradeBagBomb => (
+                "Bombe".to_string(),
+                "Sac".to_string(),
+                "1p | Zone +25B/vois".to_string(),
+                Color::from_rgba(248, 102, 42, 255),
+            ),
+            ShopOffer::UpgradeBagPrism => (
+                "Prisme".to_string(),
+                "Sac".to_string(),
+                "1p | Zone +1M/vois".to_string(),
+                Color::from_rgba(186, 108, 255, 255),
+            ),
             ShopOffer::AddJokerPair => (
                 "Joker".to_string(),
                 "Sac".to_string(),
@@ -2758,12 +3044,17 @@ impl ShopItem {
         let compact = rect.w < 195.0 || rect.h < 225.0;
         draw_rectangle(rect.x, rect.y, rect.w, if tight { 7.0 } else { 11.0 }, accent);
 
+        let pulse = (get_time() as f32 * 5.0).sin() * 0.5 + 0.5;
         let border = if self.sold {
             Color::from_rgba(88, 96, 92, 150)
+        } else if ctx.is_pending_replace {
+            Color::from_rgba(255, (196.0 + pulse * 52.0) as u8, 52, 255)
         } else if disabled {
             Color::from_rgba(128, 96, 92, 185)
         } else if hovered {
             Color::from_rgba(255, 214, 78, 255)
+        } else if is_replace_candidate {
+            Color::from_rgba(240, 178, 72, 225)
         } else {
             Color::from_rgba(180, 170, 138, 200)
         };
@@ -2772,7 +3063,13 @@ impl ShopItem {
             rect.y,
             rect.w,
             rect.h,
-            if hovered && !disabled { 3.5 } else { 2.0 },
+            if ctx.is_pending_replace {
+                4.5
+            } else if hovered && !disabled {
+                3.5
+            } else {
+                2.0
+            },
             border,
         );
 
@@ -2784,7 +3081,7 @@ impl ShopItem {
         };
         let p_bg = if self.sold {
             Color::from_rgba(72, 82, 78, 230)
-        } else if can_afford {
+        } else if can_afford || (is_replace_candidate && can_afford_with_replace) {
             Color::from_rgba(212, 158, 24, 245)
         } else {
             Color::from_rgba(156, 52, 48, 240)
@@ -3030,6 +3327,33 @@ impl ShopItem {
                     draw_schema_arrow(cx, tile_y + th * 0.5, arrow_len, arrow_col);
                     draw_mini_suit_tile(assets, Suit::Bamboo, TileMaterial::Jade, rr);
                 }
+                ShopOffer::UpgradeBagGlass => {
+                    let lr = Rect::new(left_x, tile_y, tw, th);
+                    let rr = Rect::new(right_x, tile_y, tw, th);
+                    draw_mini_suit_tile(assets, Suit::Circle, TileMaterial::Normal, lr);
+                    draw_schema_arrow(cx, tile_y + th * 0.5, arrow_len, Color::from_rgba(132, 232, 255, 255));
+                    draw_mini_suit_tile(assets, Suit::Circle, TileMaterial::Glass, rr);
+                }
+                ShopOffer::UpgradeBagBomb => {
+                    let lr = Rect::new(left_x, tile_y, tw, th);
+                    let rr = Rect::new(right_x, tile_y, tw, th);
+                    let ring_r = rr.w * (0.72 + (get_time() as f32 * 4.0).sin().abs() * 0.14);
+                    draw_circle(rr.x + rr.w * 0.5, rr.y + rr.h * 0.5, ring_r, Color::from_rgba(255, 102, 42, 48));
+                    draw_circle_lines(rr.x + rr.w * 0.5, rr.y + rr.h * 0.5, ring_r, 1.8, Color::from_rgba(255, 128, 52, 195));
+                    draw_mini_suit_tile(assets, Suit::Character, TileMaterial::Normal, lr);
+                    draw_schema_arrow(cx, tile_y + th * 0.5, arrow_len, Color::from_rgba(255, 128, 52, 255));
+                    draw_mini_suit_tile(assets, Suit::Character, TileMaterial::Bomb, rr);
+                }
+                ShopOffer::UpgradeBagPrism => {
+                    let lr = Rect::new(left_x, tile_y, tw, th);
+                    let rr = Rect::new(right_x, tile_y, tw, th);
+                    let ring_r = rr.w * (0.72 + (get_time() as f32 * 3.2).sin().abs() * 0.12);
+                    draw_circle(rr.x + rr.w * 0.5, rr.y + rr.h * 0.5, ring_r, Color::from_rgba(192, 118, 255, 48));
+                    draw_circle_lines(rr.x + rr.w * 0.5, rr.y + rr.h * 0.5, ring_r, 1.8, Color::from_rgba(148, 232, 255, 195));
+                    draw_mini_suit_tile(assets, Suit::Bamboo, TileMaterial::Normal, lr);
+                    draw_schema_arrow(cx, tile_y + th * 0.5, arrow_len, Color::from_rgba(196, 132, 255, 255));
+                    draw_mini_suit_tile(assets, Suit::Bamboo, TileMaterial::Prism, rr);
+                }
                 ShopOffer::AddJokerPair => {
                     let lr = Rect::new(left_x, tile_y, tw, th);
                     let rr = Rect::new(right_x, tile_y, tw, th);
@@ -3240,8 +3564,18 @@ impl ShopItem {
 
         let cta = if self.sold {
             "Vendu"
-        } else if slot_full {
+        } else if ctx.is_pending_replace {
+            if compact { "Choisir slot" } else { "Choisir slot ^" }
+        } else if slot_full_blocked {
             if compact { "Plein" } else { "Emplacements pleins" }
+        } else if is_replace_candidate {
+            if !can_afford_with_replace {
+                if compact { "Trop cher" } else { "Pieces insuffisantes" }
+            } else if compact {
+                "Rempl."
+            } else {
+                "Remplacer..."
+            }
         } else if !can_afford {
             if compact { "Trop cher" } else { "Pieces insuffisantes" }
         } else if hovered && !compact {
@@ -3251,8 +3585,12 @@ impl ShopItem {
         };
         let cta_col = if self.sold {
             Color::from_rgba(145, 155, 148, 210)
+        } else if ctx.is_pending_replace {
+            Color::from_rgba(255, 224, 96, 255)
         } else if disabled {
             Color::from_rgba(218, 118, 108, 235)
+        } else if is_replace_candidate {
+            Color::from_rgba(255, 206, 108, 250)
         } else {
             Color::from_rgba(168, 238, 192, 245)
         };
@@ -3299,7 +3637,7 @@ pub fn draw_bag_workshop_modal(
     suit_mult_bonus: &[i32; 6],
     digit_base_bonus: &[i32; 9],
     digit_mult_bonus: &[i32; 9],
-    materials: (usize, usize, usize),
+    materials_ext: [usize; 6],
     selected_digit: &mut Option<u8>,
 ) -> BagWorkshopAction {
     let sw = screen_width();
@@ -3339,13 +3677,17 @@ pub fn draw_bag_workshop_modal(
         Color::from_rgba(18, 16, 12, 255),
     );
 
-    let (g_cnt, j_cnt, k_cnt) = materials;
-    let mat_str = format!("Or: {g_cnt}  |  Jade: {j_cnt}  |  Joker: {k_cnt}/4");
+    let [g_cnt, j_cnt, k_cnt, gl_cnt, bo_cnt, pr_cnt] = materials_ext;
+    let mat_str = if compact_w {
+        format!("Or:{g_cnt} Jd:{j_cnt} Vr:{gl_cnt} Bo:{bo_cnt} Pr:{pr_cnt} Jk:{k_cnt}")
+    } else {
+        format!("Or: {g_cnt}  |  Jade: {j_cnt}  |  Verre: {gl_cnt}  |  Bombe: {bo_cnt}  |  Prisme: {pr_cnt}  |  Joker: {k_cnt}/4")
+    };
     draw_text(
         &mat_str,
         px + if compact_w { 14.0 } else { 24.0 },
         py + if compact_h { 52.0 } else { 70.0 },
-        if compact_w || compact_h { 14.0 } else { 18.0 },
+        if compact_w || compact_h { 13.0 } else { 17.0 },
         Color::from_rgba(212, 234, 220, 238),
     );
 
@@ -4903,38 +5245,62 @@ pub fn draw_collection_modal(
         CollectionTab::SpecialTiles => {
             let cols = if pw < 620.0 { 2usize } else { 3usize };
             let rows = SpecialTileCodex::all().len().div_ceil(cols);
-            let gap = if narrow_tabs || compact_h { 8.0 } else { 14.0 };
+            let gap = if narrow_tabs || compact_h { 6.0 } else { 10.0 };
             let cw = (inner_w - gap * (cols - 1) as f32) / cols as f32;
-            let ch = ((content_h - 12.0 - gap * (rows - 1) as f32) / rows as f32).clamp(86.0, 200.0);
+            let ch = ((content_h - 10.0 - gap * (rows - 1) as f32) / rows as f32).clamp(84.0, 152.0);
             for (i, &st) in SpecialTileCodex::all().iter().enumerate() {
                 let r = i / cols;
                 let c = i % cols;
-                let rect = Rect::new(inner_x + c as f32 * (cw + gap), content_top + 8.0 + r as f32 * (ch + gap), cw, ch);
+                let rect = Rect::new(inner_x + c as f32 * (cw + gap), content_top + 6.0 + r as f32 * (ch + gap), cw, ch);
                 let hov = !detail_open && rect.contains(Vec2::new(mx, my));
                 draw_rectangle(rect.x, rect.y, rect.w, rect.h, Color::from_rgba(24, 44, 36, 246));
-                draw_rectangle(rect.x, rect.y, rect.w, 8.0, st.accent());
+                draw_rectangle(rect.x, rect.y, rect.w, 6.0, st.accent());
                 draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, if hov { 3.0 } else { 1.6 }, if hov { Color::from_rgba(255, 220, 96, 255) } else { st.rarity().color() });
-                draw_text(st.rarity().label(), rect.x + 12.0, rect.y + 28.0, 17.0, st.rarity().color());
-                draw_text(st.short_tag(), rect.x + rect.w - 72.0, rect.y + 28.0, 17.0, st.accent());
-                if matches!(st, SpecialTileCodex::JokerUniversel | SpecialTileCodex::JokerOr | SpecialTileCodex::JokerJade) {
-                    draw_texture_ex(
-                        &assets.icon_joker,
-                        rect.x + rect.w * 0.5 - 24.0,
-                        rect.y + 34.0,
-                        if st == SpecialTileCodex::JokerOr { Color::from_rgba(255, 226, 128, 255) } else { WHITE },
-                        DrawTextureParams {
-                            dest_size: Some(vec2(48.0, 48.0)),
-                            ..Default::default()
-                        },
-                    );
+                let rfs = if narrow_tabs || compact_h { 12.0 } else { 14.0 };
+                draw_text(st.rarity().label(), rect.x + 8.0, rect.y + 21.0, rfs, st.rarity().color());
+                let td = measure_text(st.short_tag(), None, rfs as u16, 1.0);
+                draw_text(st.short_tag(), rect.x + rect.w - td.width - 8.0, rect.y + 21.0, rfs, st.accent());
+                let th = (ch * 0.42).clamp(28.0, 48.0);
+                let tw = th / 1.28;
+                let tile_rect = Rect::new(rect.x + 10.0, rect.y + 30.0, tw, th);
+                match st {
+                    SpecialTileCodex::TuileOr => draw_mini_suit_tile(assets, Suit::Bamboo, TileMaterial::Gold, tile_rect),
+                    SpecialTileCodex::TuileJade => draw_mini_suit_tile(assets, Suit::Bamboo, TileMaterial::Jade, tile_rect),
+                    SpecialTileCodex::TuileVerre => draw_mini_suit_tile(assets, Suit::Circle, TileMaterial::Glass, tile_rect),
+                    SpecialTileCodex::TuileBombe => draw_mini_suit_tile(assets, Suit::Character, TileMaterial::Bomb, tile_rect),
+                    SpecialTileCodex::TuilePrisme => draw_mini_suit_tile(assets, Suit::Bamboo, TileMaterial::Prism, tile_rect),
+                    SpecialTileCodex::BlocBeton => draw_mini_suit_tile(assets, Suit::Wind, TileMaterial::Stone, tile_rect),
+                    SpecialTileCodex::JokerUniversel | SpecialTileCodex::JokerOr | SpecialTileCodex::JokerJade => {
+                        draw_texture_ex(
+                            &assets.icon_joker,
+                            tile_rect.x,
+                            tile_rect.y,
+                            if st == SpecialTileCodex::JokerOr { Color::from_rgba(255, 226, 128, 255) } else { WHITE },
+                            DrawTextureParams {
+                                dest_size: Some(vec2(tw, tw)),
+                                ..Default::default()
+                            },
+                        );
+                    }
                 }
-                let ty = if matches!(st, SpecialTileCodex::JokerUniversel | SpecialTileCodex::JokerOr | SpecialTileCodex::JokerJade) {
-                    rect.y + 102.0
-                } else {
-                    rect.y + 62.0
-                };
-                draw_centered_wrapped_text(st.title(), rect.x + rect.w * 0.5, ty, rect.w - 20.0, 22.0, 25.0, Color::from_rgba(255, 238, 192, 255));
-                draw_centered_wrapped_text(st.description(), rect.x + rect.w * 0.5, ty + 28.0, rect.w - 24.0, 18.0, 22.0, Color::from_rgba(214, 232, 220, 238));
+                let text_x = tile_rect.x + tw + 10.0;
+                let text_w = (rect.x + rect.w - text_x - 8.0).max(50.0);
+                draw_text(
+                    st.title(),
+                    text_x,
+                    rect.y + 42.0,
+                    if narrow_tabs || compact_h { 15.0 } else { 18.0 },
+                    Color::from_rgba(255, 238, 192, 255),
+                );
+                draw_wrapped_text(
+                    st.description(),
+                    text_x,
+                    rect.y + 62.0,
+                    text_w,
+                    if narrow_tabs || compact_h { 12.0 } else { 14.0 },
+                    if narrow_tabs || compact_h { 15.0 } else { 17.0 },
+                    Color::from_rgba(214, 232, 220, 238),
+                );
                 if hov && is_mouse_button_pressed(MouseButton::Left) {
                     *selected_detail = Some(CollectionItem::SpecialTile(st));
                 }

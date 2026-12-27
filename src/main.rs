@@ -18,11 +18,12 @@ use tiles::{
 };
 use ui::{
     draw_bag_workshop_modal, draw_centered_wrapped_text, draw_collection_modal, draw_info_modal,
-    draw_mini_suit_tile, draw_settings_modal, draw_star_5, draw_tooltip, draw_top_bar_bg,
-    draw_unlock_recap_modal, draw_wrapped_text, format_compact_score, format_duration, BossKind,
-    Button, CollectionItem, CollectionTab, FloatingText, FlyingToken, MetaProgress, Particle,
-    RuleSealKind, ScoreEffectTier, Shockwave, ShopItem, ShopOffer, SpellKind, TalismanCategory,
-    TalismanKind, UnlockCondition, UnlockRecapItem, UnlockVisual,
+    draw_mini_suit_tile, draw_sequence_strip, draw_settings_modal, draw_star_5, draw_tooltip,
+    draw_top_bar_bg, draw_unlock_recap_modal, draw_wrapped_text, format_compact_score,
+    format_duration, BossKind, Button, CollectionItem, CollectionTab, FloatingText, FlyingToken,
+    MetaProgress, OrderedSequence, Particle, RuleSealKind, ScoreEffectTier, SequenceReq,
+    Shockwave, ShopCardContext, ShopItem, ShopOffer, SpellKind, TalismanCategory, TalismanKind,
+    UnlockCondition, UnlockRecapItem, UnlockVisual,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,6 +162,10 @@ struct AscensionRun {
     level_won: bool,
     run_lost: bool,
     loss_reason: String,
+    active_sequence: OrderedSequence,
+    rollback_used_in_act: bool,
+    pending_replace_shop_idx: Option<usize>,
+    skip_reward_seed: u64,
 }
 
 impl AscensionRun {
@@ -264,9 +269,210 @@ impl AscensionRun {
             level_won: false,
             run_lost: false,
             loss_reason: String::new(),
+            active_sequence: Self::roll_sequence(rng, 1),
+            rollback_used_in_act: false,
+            pending_replace_shop_idx: None,
+            skip_reward_seed: rng.next_u64(),
         };
         run.refresh_shop_items(rng, meta);
         run
+    }
+
+    fn roll_sequence(rng: &mut Rng, act: usize) -> OrderedSequence {
+        let main = [Suit::Bamboo, Suit::Circle, Suit::Character];
+        let s1 = main[rng.gen_range(main.len())];
+        let mut s2 = main[rng.gen_range(main.len())];
+        while s2 == s1 {
+            s2 = main[rng.gen_range(main.len())];
+        }
+        let steps = match rng.gen_range(6) {
+            0 => [SequenceReq::Suit(s1), SequenceReq::Suit(s2), SequenceReq::Suit(s1)],
+            1 => [SequenceReq::AnyEven, SequenceReq::AnyOdd, SequenceReq::Suit(s1)],
+            2 => [SequenceReq::Suit(s1), SequenceReq::HigherDigit, SequenceReq::HigherDigit],
+            3 => [SequenceReq::Suit(s1), SequenceReq::LowerDigit, SequenceReq::AnyEven],
+            4 => [SequenceReq::Suit(s1), SequenceReq::AnySpecial, SequenceReq::Suit(s2)],
+            _ => [SequenceReq::Suit(s1), SequenceReq::AnyOdd, SequenceReq::Suit(s2)],
+        };
+        OrderedSequence {
+            steps,
+            progress: 0,
+            last_digit: None,
+            reward_mult_tenths: (15 + (act as i64 * 2)).min(25),
+            reward_coins: 3 + (act as i32 / 2).min(4),
+        }
+    }
+
+    /// Returns `(can_skip, next_act, next_round, reward_label)` for the upcoming combat.
+    /// Bosses (round 3) can NEVER be skipped.
+    fn skip_wave_info(&self, meta: &MetaProgress) -> (bool, usize, usize, String) {
+        let (next_act, next_round) = if self.round_in_act < 3 {
+            (self.act, self.round_in_act + 1)
+        } else {
+            (self.act + 1, 1)
+        };
+        if next_round == 3 {
+            return (false, next_act, next_round, "Boss obligatoire".to_string());
+        }
+        let mut r = Rng::new(self.skip_reward_seed ^ ((next_act as u64) << 16) ^ (next_round as u64));
+        let label = match r.gen_range(4) {
+            0 => {
+                let avail: Vec<TalismanKind> = TalismanKind::all()
+                    .into_iter()
+                    .filter(|t| t.is_unlocked(meta) && !self.has_talisman(*t))
+                    .collect();
+                if !avail.is_empty() && self.talismans.len() < 4 {
+                    let chosen = avail[r.gen_range(avail.len())];
+                    format!("+Talisman: {}", chosen.title())
+                } else {
+                    "+2 Tuiles VERRE".to_string()
+                }
+            }
+            1 => "+2 Tuiles BOMBE".to_string(),
+            2 => "+2 Tuiles PRISME".to_string(),
+            _ => "+2 Tuiles VERRE".to_string(),
+        };
+        (true, next_act, next_round, label)
+    }
+
+    /// Skips the upcoming non-Boss wave (0 coins, 0 shop) in exchange for its strategic reward,
+    /// jumping straight into the wave after it.
+    fn execute_skip_wave(&mut self, rng: &mut Rng, meta: &mut MetaProgress) -> Option<String> {
+        let (can_skip, next_act, next_round, _) = self.skip_wave_info(meta);
+        if !can_skip {
+            return None;
+        }
+        let mut r = Rng::new(self.skip_reward_seed ^ ((next_act as u64) << 16) ^ (next_round as u64));
+        let reward_msg = match r.gen_range(4) {
+            0 => {
+                let avail: Vec<TalismanKind> = TalismanKind::all()
+                    .into_iter()
+                    .filter(|t| t.is_unlocked(meta) && !self.has_talisman(*t))
+                    .collect();
+                if !avail.is_empty() && self.talismans.len() < 4 {
+                    let chosen = avail[r.gen_range(avail.len())];
+                    self.talismans.push((chosen, 1));
+                    meta.mark_talisman(chosen);
+                    format!("Skip M{next_round} -> Talisman {} !", chosen.title())
+                } else {
+                    self.bag.upgrade_normal_pairs(TileMaterial::Glass, 1, rng);
+                    format!("Skip M{next_round} -> +2 Tuiles VERRE !")
+                }
+            }
+            1 => {
+                self.bag.upgrade_normal_pairs(TileMaterial::Bomb, 1, rng);
+                format!("Skip M{next_round} -> +2 Tuiles BOMBE !")
+            }
+            2 => {
+                self.bag.upgrade_normal_pairs(TileMaterial::Prism, 1, rng);
+                format!("Skip M{next_round} -> +2 Tuiles PRISME !")
+            }
+            _ => {
+                self.bag.upgrade_normal_pairs(TileMaterial::Glass, 1, rng);
+                format!("Skip M{next_round} -> +2 Tuiles VERRE !")
+            }
+        };
+
+        // Advance once to the skipped wave, then advance a second time past it directly into the following combat!
+        self.advance_round(rng, meta);
+        self.advance_round(rng, meta);
+        Some(reward_msg)
+    }
+
+    fn rollback_wave_cost(&self) -> i32 {
+        if self.has_talisman(TalismanKind::SablierZen)
+            || self.has_talisman(TalismanKind::HorlogeCeleste)
+        {
+            0
+        } else {
+            4
+        }
+    }
+
+    fn can_rollback_wave(&self) -> bool {
+        !self.rollback_used_in_act
+            && (self.round_in_act == 1 || self.round_in_act == 2)
+            && self.coins >= self.rollback_wave_cost()
+    }
+
+    /// Replays the current wave (1x per Act) to farm extra coins & shop upgrades before advancing.
+    fn execute_rollback_wave(&mut self, rng: &mut Rng, meta: &mut MetaProgress) -> bool {
+        if !self.can_rollback_wave() {
+            return false;
+        }
+        let cost = self.rollback_wave_cost();
+        self.coins -= cost;
+        self.rollback_used_in_act = true;
+        self.pending_replace_shop_idx = None;
+        self.boss = None;
+        self.boss_taunt.clear();
+        self.boss_flash = 0.0;
+        self.boss_hurt_flash = 0.0;
+        self.boss_intro_timer = 0.0;
+        self.boss_phase2_triggered = false;
+        self.pending_boss_phase2 = false;
+        self.cascade_streak = 0;
+        self.eclipse_next_move = false;
+        self.align_zen_moves = 0;
+        self.boss_neutralized = false;
+        self.spell_cast_this_round = false;
+        self.suits_played_mask = 0;
+        self.round_pairs_played = 0;
+        self.voeu_double_talismans = false;
+        self.forge_pair_counter = 0;
+        self.spell_pops = [0.0; 3];
+        self.score = 0;
+        self.displayed_score = 0.0;
+        self.tally_start_score = 0.0;
+        self.tally_elapsed = 0.0;
+        self.tally_duration = 0.0;
+        self.tick_cooldown = 0.0;
+        self.tick_step = 0;
+        self.last_move_total = 0;
+        self.pending_big_score_fanfare = false;
+        self.pending_win_celebration = false;
+        self.speed_timer = self.speed_max;
+        self.target = Self::target_for_round(self.act, self.round_in_act);
+        self.last_suit = None;
+        self.combo_mult = self.starting_combo();
+        self.last_formula = format!("0 x {} = 0", self.combo_mult);
+        self.formula_pop = 0.0;
+        self.talisman_pops = [0.0; 4];
+        self.seal_pops = [0.0; 2];
+        self.trigger_queue.clear();
+        self.trigger_timer = 0.0;
+        self.trigger_step_idx = 0;
+        self.active_trigger_badges.clear();
+        self.pending_tally_score = None;
+        self.pending_was_triplet = false;
+        self.pending_climax_tier = None;
+        self.active_calc_label.clear();
+        self.active_calc_badge.clear();
+        self.calc_banner_timer = 0.0;
+        self.level_won = false;
+        self.run_complete_modal = false;
+        self.run_lost = false;
+        self.loss_reason.clear();
+        self.active_sequence = Self::roll_sequence(rng, self.act);
+        self.reroll_cost = 2;
+        self.refresh_shop_items(rng, meta);
+        self.record_shop_discoveries(meta);
+        true
+    }
+
+    fn max_talisman_sell_value(&self) -> i32 {
+        self.talismans
+            .iter()
+            .map(|&(t, lv)| t.sell_value(lv))
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn max_seal_sell_value(&self) -> i32 {
+        self.seals
+            .iter()
+            .map(|&s| s.sell_value())
+            .max()
+            .unwrap_or(0)
     }
 
     fn all_boss_candidates(rng: &mut Rng, act: usize) -> Vec<BossKind> {
@@ -778,7 +984,7 @@ impl AscensionRun {
 
     /// Scores a removed pair/triplet/fusion strictly LEFT-TO-RIGHT (Balatro ordering meta!)
     /// and queues animated sequential activation steps for each triggered power tile.
-    /// Returns `(base, mult, total, coins_gained, penalty, speed_bonus, forge_trigger)`.
+    /// Returns `(base, mult, total, coins_gained, penalty, speed_bonus, forge_trigger, seq_completed)`.
     fn score_move(
         &mut self,
         mv: &RemovedMove,
@@ -786,7 +992,21 @@ impl AscensionRun {
         extra_mult: i64,
         bag_joker_count: usize,
         meta: &MetaProgress,
-    ) -> (i64, i64, i64, i32, i64, bool, bool) {
+    ) -> (i64, i64, i64, i32, i64, bool, bool, bool) {
+        self.score_move_ext(mv, active_jade_remaining, extra_mult, 0, 0, bag_joker_count, meta)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn score_move_ext(
+        &mut self,
+        mv: &RemovedMove,
+        active_jade_remaining: i32,
+        extra_mult: i64,
+        bomb_aoe_base: i64,
+        prism_aoe_mult: i64,
+        bag_joker_count: usize,
+        meta: &MetaProgress,
+    ) -> (i64, i64, i64, i32, i64, bool, bool, bool) {
         self.flush_trigger_queue(meta);
         let was_won = self.level_won;
         let prev_ratio = (self.score as f64 / self.target.max(1) as f64).clamp(0.0, 1.0);
@@ -971,6 +1191,53 @@ impl AscensionRun {
                 label: "Jade actif".to_string(),
                 badge: format!("+{active_jade_remaining} Mult"),
                 color: Color::from_rgba(88, 232, 152, 255),
+                running_base: base,
+                running_mult: mult,
+                is_mult_x: false,
+            });
+        }
+
+        // Special Tile: Glass (x2 Mult per Glass tile played!)
+        let glass_count = mv
+            .specs
+            .iter()
+            .filter(|s| s.material == TileMaterial::Glass)
+            .count();
+        for _ in 0..glass_count {
+            mult *= 2;
+            steps.push_back(ScoreTriggerStep {
+                source: TriggerSource::Equation,
+                label: "Tuile VERRE".to_string(),
+                badge: "x2 Mult !".to_string(),
+                color: Color::from_rgba(118, 224, 255, 255),
+                running_base: base,
+                running_mult: mult,
+                is_mult_x: true,
+            });
+        }
+
+        // Special Tile: Bomb AOE (+25 Base per neighbor in blast radius)
+        if bomb_aoe_base > 0 {
+            base += bomb_aoe_base;
+            steps.push_back(ScoreTriggerStep {
+                source: TriggerSource::Equation,
+                label: "Explosion BOMBE".to_string(),
+                badge: format!("+{bomb_aoe_base} Base"),
+                color: Color::from_rgba(255, 118, 48, 255),
+                running_base: base,
+                running_mult: mult,
+                is_mult_x: false,
+            });
+        }
+
+        // Special Tile: Prism AOE (+Mult per resonant neighbor)
+        if prism_aoe_mult > 0 {
+            mult += prism_aoe_mult;
+            steps.push_back(ScoreTriggerStep {
+                source: TriggerSource::Equation,
+                label: "Resonance PRISME".to_string(),
+                badge: format!("+{prism_aoe_mult} Mult"),
+                color: Color::from_rgba(196, 122, 255, 255),
                 running_base: base,
                 running_mult: mult,
                 is_mult_x: false,
@@ -1233,6 +1500,29 @@ impl AscensionRun {
             });
         }
 
+        // Ordered 3-step combo quest ("Sequence Imperiale")
+        let move_digit = mv.specs.iter().find_map(|s| s.kind.number_value());
+        let move_has_special = mv.specs.iter().any(|s| s.material != TileMaterial::Normal);
+        let seq_completed = self
+            .active_sequence
+            .advance(non_joker_suit, move_digit, move_has_special);
+        if seq_completed {
+            let tenths = self.active_sequence.reward_mult_tenths;
+            let rc = self.active_sequence.reward_coins;
+            mult = ((mult * tenths + 5) / 10).max(mult + 1);
+            self.coins += rc;
+            coins_gained += rc;
+            steps.push_back(ScoreTriggerStep {
+                source: TriggerSource::Triplet,
+                label: "Sequence Imperiale !".to_string(),
+                badge: format!("x{:.1}M +{rc}P", tenths as f32 * 0.1),
+                color: col_coin,
+                running_base: base,
+                running_mult: mult,
+                is_mult_x: true,
+            });
+        }
+
         let total = base * mult;
         self.score += total;
         let new_ratio = (self.score as f64 / self.target.max(1) as f64).clamp(0.0, 1.0);
@@ -1275,7 +1565,7 @@ impl AscensionRun {
         if self.score >= self.target && !was_won {
             self.pending_win_celebration = true;
         }
-        (base, mult, total, coins_gained, penalty, speed_bonus, forge_trigger)
+        (base, mult, total, coins_gained, penalty, speed_bonus, forge_trigger, seq_completed)
     }
 
     fn is_tallying(&self) -> bool {
@@ -1546,8 +1836,9 @@ impl AscensionRun {
         }
 
         // Slot 2: Either Upgrade an owned Talisman (Lv 2/3) OR offer a rarity-weighted new unlocked Talisman
+        // Even with 4/4 Talismans, we still offer new Talismans ~55% of the time to encourage strategic trade-in replacement!
         let prefer_upgrade = !upgradable_talismans.is_empty()
-            && (self.talismans.len() >= 4 || rng.gen_range(100) < 35);
+            && (available_talismans.is_empty() || rng.gen_range(100) < 42);
         if prefer_upgrade {
             let (t, cur_lv) = upgradable_talismans[rng.gen_range(upgradable_talismans.len())];
             let target_lv = (cur_lv + 1).min(3);
@@ -1557,7 +1848,7 @@ impl AscensionRun {
                 price,
                 sold: false,
             });
-        } else if !available_talismans.is_empty() && self.talismans.len() < 4 {
+        } else if !available_talismans.is_empty() {
             let weights: Vec<usize> = available_talismans
                 .iter()
                 .map(|t| match t.rarity() {
@@ -1595,17 +1886,17 @@ impl AscensionRun {
             });
         }
 
-        // Slot 3: Rule Seal OR extra Talisman
+        // Slot 3: Rule Seal OR extra Talisman (both support strategic trade-in when full)
         let can_add_joker = self.bag.joker_count() < 4;
         let joker_price = 7 + self.bag.joker_count() as i32;
-        if !available_seals.is_empty() && self.seals.len() < 2 && rng.gen_range(3) != 0 {
+        if !available_seals.is_empty() && rng.gen_range(3) != 0 {
             let seal = available_seals[rng.gen_range(available_seals.len())];
             items.push(ShopItem {
                 offer: ShopOffer::RuleSeal(seal),
                 price: seal.rarity().base_price() + 1,
                 sold: false,
             });
-        } else if !available_talismans.is_empty() && self.talismans.len() < 4 {
+        } else if !available_talismans.is_empty() {
             let chosen = available_talismans[rng.gen_range(available_talismans.len())];
             items.push(ShopItem {
                 offer: ShopOffer::Talisman(chosen, 1),
@@ -1671,9 +1962,9 @@ impl AscensionRun {
         };
         let distinct_digits = self.bag.distinct_digits_remaining();
         let roll = rng.gen_range(100);
-        let bag_offer = if roll < 30 {
+        let bag_offer = if roll < 20 {
             make_prune_bag(rng)
-        } else if roll < 55 && !active_digits.is_empty() {
+        } else if roll < 36 && !active_digits.is_empty() {
             let rm_d = active_digits[rng.gen_range(active_digits.len())];
             let mut fc_d = (1u8 + rng.gen_range(9) as u8).clamp(1, 9);
             while fc_d == rm_d {
@@ -1686,12 +1977,18 @@ impl AscensionRun {
                 },
                 4,
             )
-        } else if roll < 70 && distinct_digits >= 2 {
+        } else if roll < 48 && distinct_digits >= 2 {
             let d = active_digits[rng.gen_range(active_digits.len())];
             (ShopOffer::PurgeDigit { digit: d }, 5)
-        } else if roll < 82 {
+        } else if roll < 60 {
+            (ShopOffer::UpgradeBagGlass, 6)
+        } else if roll < 72 {
+            (ShopOffer::UpgradeBagBomb, 7)
+        } else if roll < 84 {
+            (ShopOffer::UpgradeBagPrism, 7)
+        } else if roll < 90 {
             (ShopOffer::UpgradeBagGold, 5)
-        } else if roll < 92 {
+        } else if roll < 95 {
             (ShopOffer::UpgradeBagJade, 5)
         } else if can_add_joker {
             (ShopOffer::AddJokerPair, joker_price)
@@ -1704,6 +2001,7 @@ impl AscensionRun {
             sold: false,
         });
 
+        self.pending_replace_shop_idx = None;
         self.shop_items = items;
     }
 
@@ -1776,6 +2074,15 @@ impl AscensionRun {
             ShopOffer::UpgradeBagJade => {
                 self.bag.upgrade_normal_pairs(TileMaterial::Jade, 1, rng);
             }
+            ShopOffer::UpgradeBagGlass => {
+                self.bag.upgrade_normal_pairs(TileMaterial::Glass, 1, rng);
+            }
+            ShopOffer::UpgradeBagBomb => {
+                self.bag.upgrade_normal_pairs(TileMaterial::Bomb, 1, rng);
+            }
+            ShopOffer::UpgradeBagPrism => {
+                self.bag.upgrade_normal_pairs(TileMaterial::Prism, 1, rng);
+            }
             ShopOffer::AddJokerPair => {
                 self.bag.add_joker_pair(rng);
             }
@@ -1822,6 +2129,7 @@ impl AscensionRun {
         } else {
             self.act += 1;
             self.round_in_act = 1;
+            self.rollback_used_in_act = false;
             self.upcoming_boss = Self::roll_boss(rng, self.act, &self.defeated_boss_ids);
         }
 
@@ -1886,6 +2194,9 @@ impl AscensionRun {
         self.run_complete_modal = false;
         self.run_lost = false;
         self.loss_reason.clear();
+        self.active_sequence = Self::roll_sequence(rng, self.act);
+        self.pending_replace_shop_idx = None;
+        self.skip_reward_seed = rng.next_u64();
         self.reroll_cost = 2;
         self.refresh_shop_items(rng, meta);
         self.record_shop_discoveries(meta);
@@ -2009,6 +2320,7 @@ fn build_saved_run(
         shop_items: ascension.shop_items.clone(),
         reroll_cost: ascension.reroll_cost,
         level_won: ascension.level_won,
+        rollback_used_in_act: ascension.rollback_used_in_act,
         board_tiles: if ascension.starter == AscensionStarter::Architecte {
             Vec::new()
         } else {
@@ -2118,6 +2430,10 @@ fn restore_saved_run(
         level_won: saved.level_won,
         run_lost: false,
         loss_reason: String::new(),
+        active_sequence: AscensionRun::roll_sequence(rng, saved.act),
+        rollback_used_in_act: saved.rollback_used_in_act,
+        pending_replace_shop_idx: None,
+        skip_reward_seed: rng.next_u64(),
     };
     let (board, architect_board) = if run.starter == AscensionStarter::Architecte {
         let ab = ArchitectBoard {
@@ -3575,33 +3891,92 @@ fn draw_power_tray(
     }
 
     if let Some(idx) = sell_talisman_idx {
-        let (tal, lvl) = ascension.talismans.remove(idx);
-        let gain = tal.sell_value(lvl);
-        ascension.coins += gain;
-        sounds.play_shop_buy();
-        FlyingToken::spawn_coins(
-            flying_tokens,
-            tal_rects[idx].x + tile_w * 0.5,
-            tal_rects[idx].y + tile_h * 0.5,
-            150.0,
-            44.0,
-            (gain as usize).min(6),
-        );
-        sold_any = true;
+        // Strategic trade-in replacement if a new Talisman shop card is pending
+        let replaced = if let Some(shop_idx) = ascension.pending_replace_shop_idx {
+            if let Some(item) = ascension.shop_items.get(shop_idx).copied() {
+                if let ShopOffer::Talisman(new_t, 1) = item.offer {
+                    let (old_tal, old_lv) = ascension.talismans[idx];
+                    let trade_in = old_tal.sell_value(old_lv);
+                    if !item.sold && ascension.coins + trade_in >= item.price {
+                        ascension.coins = ascension.coins + trade_in - item.price;
+                        ascension.talismans[idx] = (new_t, 1);
+                        ascension.talisman_pops[idx] = 1.0;
+                        ascension.shop_items[shop_idx].sold = true;
+                        ascension.pending_replace_shop_idx = None;
+                        sounds.play_shop_buy();
+                        sold_any = true;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if !replaced {
+            let (tal, lvl) = ascension.talismans.remove(idx);
+            let gain = tal.sell_value(lvl);
+            ascension.coins += gain;
+            ascension.pending_replace_shop_idx = None;
+            sounds.play_shop_buy();
+            FlyingToken::spawn_coins(
+                flying_tokens,
+                tal_rects[idx].x + tile_w * 0.5,
+                tal_rects[idx].y + tile_h * 0.5,
+                150.0,
+                44.0,
+                (gain as usize).min(6),
+            );
+            sold_any = true;
+        }
     } else if let Some(idx) = sell_seal_idx {
-        let seal = ascension.seals.remove(idx);
-        let gain = seal.sell_value();
-        ascension.coins += gain;
-        sounds.play_shop_buy();
-        FlyingToken::spawn_coins(
-            flying_tokens,
-            seal_rects[idx].x + tile_w * 0.5,
-            seal_rects[idx].y + tile_h * 0.5,
-            150.0,
-            44.0,
-            (gain as usize).min(6),
-        );
-        sold_any = true;
+        let replaced = if let Some(shop_idx) = ascension.pending_replace_shop_idx {
+            if let Some(item) = ascension.shop_items.get(shop_idx).copied() {
+                if let ShopOffer::RuleSeal(new_s) = item.offer {
+                    let old_seal = ascension.seals[idx];
+                    let trade_in = old_seal.sell_value();
+                    if !item.sold && ascension.coins + trade_in >= item.price {
+                        ascension.coins = ascension.coins + trade_in - item.price;
+                        ascension.seals[idx] = new_s;
+                        ascension.seal_pops[idx] = 1.0;
+                        ascension.shop_items[shop_idx].sold = true;
+                        ascension.pending_replace_shop_idx = None;
+                        sounds.play_shop_buy();
+                        sold_any = true;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if !replaced {
+            let seal = ascension.seals.remove(idx);
+            let gain = seal.sell_value();
+            ascension.coins += gain;
+            ascension.pending_replace_shop_idx = None;
+            sounds.play_shop_buy();
+            FlyingToken::spawn_coins(
+                flying_tokens,
+                seal_rects[idx].x + tile_w * 0.5,
+                seal_rects[idx].y + tile_h * 0.5,
+                150.0,
+                44.0,
+                (gain as usize).min(6),
+            );
+            sold_any = true;
+        }
     }
 
     (tooltip, sold_any)
@@ -3892,7 +4267,7 @@ impl LayoutProfile {
     }
 }
 
-const APP_VERSION: &str = "v21";
+const APP_VERSION: &str = "v22";
 
 /// Draws a subtle version watermark along the bottom edge of every screen.
 fn draw_version_watermark(sw: f32, sh: f32, state: GameState, layout: LayoutProfile) {
@@ -4237,6 +4612,76 @@ async fn main() {
 
         match state {
             GameState::Menu => {
+                // Animated Mahjong tile spirals gracefully following each other in the background
+                {
+                    let spiral_kinds = [
+                        tiles::TileKind::Bamboo(1),
+                        tiles::TileKind::Circle(5),
+                        tiles::TileKind::Character(9),
+                        tiles::TileKind::Dragon(tiles::DragonKind::Red),
+                        tiles::TileKind::Wind(tiles::WindDir::East),
+                        tiles::TileKind::Bamboo(7),
+                        tiles::TileKind::Circle(2),
+                        tiles::TileKind::Character(3),
+                        tiles::TileKind::Dragon(tiles::DragonKind::Green),
+                        tiles::TileKind::Wind(tiles::WindDir::West),
+                        tiles::TileKind::Bamboo(4),
+                        tiles::TileKind::Circle(8),
+                        tiles::TileKind::Dragon(tiles::DragonKind::Blue),
+                        tiles::TileKind::Season(1),
+                    ];
+                    let spiral_mats = [
+                        TileMaterial::Normal,
+                        TileMaterial::Gold,
+                        TileMaterial::Normal,
+                        TileMaterial::Jade,
+                        TileMaterial::Normal,
+                        TileMaterial::Glass,
+                        TileMaterial::Normal,
+                        TileMaterial::Prism,
+                        TileMaterial::Normal,
+                        TileMaterial::Bomb,
+                    ];
+                    let cx = sw * 0.5;
+                    let cy = sh * 0.52;
+                    let max_r = sw.hypot(sh) * 0.56;
+                    let base_tw = (sw.min(sh) * 0.062).clamp(28.0, 48.0);
+                    let arms = 2usize;
+                    let per_arm = 11usize;
+                    for arm in 0..arms {
+                        let arm_offset = arm as f32 * std::f32::consts::PI;
+                        for k in 0..per_arm {
+                            // Continuous phase flowing outward along the spiral arm so tiles follow each other
+                            let phase = ((t_now * 0.085) + (k as f32 / per_arm as f32)) % 1.0;
+                            let r = max_r * (0.12 + 0.88 * phase);
+                            let angle = arm_offset + phase * 8.2 - t_now * 0.22;
+                            let px = cx + angle.cos() * r * 1.12;
+                            let py = cy + angle.sin() * r * 0.78;
+                            let scale = 0.55 + 0.60 * (phase * (1.0 - phase) * 4.0).sqrt();
+                            let tw = base_tw * scale;
+                            let th = tw * 1.28;
+                            let rect = Rect::new(px - tw * 0.5, py - th * 0.5, tw, th);
+                            let kind = spiral_kinds[(k + arm * 5) % spiral_kinds.len()];
+                            let mat = spiral_mats[(k + arm * 3) % spiral_mats.len()];
+                            draw_tile_25d(
+                                &assets,
+                                &settings,
+                                kind,
+                                mat,
+                                false,
+                                rect,
+                                (tw * 0.12).clamp(2.5, 6.0),
+                                true,
+                                false,
+                                false,
+                                false,
+                            );
+                        }
+                    }
+                    // Subtle emerald veil so title and cards stay super crisp and readable
+                    draw_rectangle(0.0, 0.0, sw, sh, Color::from_rgba(12, 34, 24, 152));
+                }
+
                 let (mx, my) = mouse_position();
                 let stacked = layout.portrait || (sw < 740.0 && sh >= sw * 0.85);
                 let compact_land = !stacked && sh < 480.0;
@@ -6817,6 +7262,23 @@ async fn main() {
                     }
                 }
 
+                // Ordered 3-step combo quest strip ("Sequence Imperiale")
+                {
+                    let seq_compact = compact_asc || portrait_asc;
+                    let seq_w = (sw - spell_right_margin - boss_left_margin - 24.0)
+                        .clamp(210.0, if seq_compact { 290.0 } else { 360.0 });
+                    let seq_h = if seq_compact { 30.0 } else { 38.0 };
+                    let seq_x = boss_left_margin
+                        + ((sw - boss_left_margin - spell_right_margin - seq_w) * 0.5).max(8.0);
+                    let seq_y = top_h + boss_strip_h + 4.0;
+                    draw_sequence_strip(
+                        &assets,
+                        &ascension.active_sequence,
+                        Rect::new(seq_x, seq_y, seq_w, seq_h),
+                        seq_compact,
+                    );
+                }
+
                 // ===== GAMEPLAY AREA: Architecte Inverse Mode OR Standard 2.5D Pyramid =====
                 let avail_pairs_count: usize;
                 let rem_count: usize;
@@ -7005,8 +7467,32 @@ async fn main() {
                                 };
                                 let jade_rem = architect_board.active_jade_count();
                                 let bag_j = ascension.bag.joker_count();
-                                let (_base, mult, total, coins_gained, penalty, speed_ok, forge_hit) =
+                                let (_base, mult, total, coins_gained, penalty, speed_ok, forge_hit, seq_done) =
                                     ascension.score_move(&mv, jade_rem, res.same_suit_neighbors as i64, bag_j, &meta);
+                                if seq_done {
+                                    sounds.play_sequence_complete();
+                                    ascension.active_sequence = AscensionRun::roll_sequence(&mut ui_rng, ascension.act);
+                                    floating_texts.push(FloatingText::new(
+                                        "SEQUENCE IMPERIALE !",
+                                        px,
+                                        py - 32.0,
+                                        Color::from_rgba(255, 224, 78, 255),
+                                        26.0,
+                                    ));
+                                }
+                                for spec in &mv.specs {
+                                    if spec.material == TileMaterial::Glass && ui_rng.gen_range(4) == 0 {
+                                        ascension.bag.shatter_glass_pair(spec.kind);
+                                        sounds.play_glass_shatter();
+                                        floating_texts.push(FloatingText::new(
+                                            "VERRE BRISE !",
+                                            px,
+                                            py - 10.0,
+                                            Color::from_rgba(128, 234, 255, 255),
+                                            22.0,
+                                        ));
+                                    }
+                                }
                                 if forge_hit {
                                     let _ = architect_board.transform_hand_tiles(TileMaterial::Gold, 1);
                                 }
@@ -7149,6 +7635,33 @@ async fn main() {
                         }
                     }
 
+                    // Compute AOE preview targets when hovering or selecting a free Bomb or Prism tile
+                    let aoe_source_idx = hovered_idx
+                        .filter(|&i| {
+                            board.is_free(i)
+                                && matches!(
+                                    board.tiles[i].material,
+                                    TileMaterial::Bomb | TileMaterial::Prism
+                                )
+                        })
+                        .or_else(|| {
+                            selected.filter(|&i| {
+                                i < board.tiles.len()
+                                    && board.tiles[i].active
+                                    && matches!(
+                                        board.tiles[i].material,
+                                        TileMaterial::Bomb | TileMaterial::Prism
+                                    )
+                            })
+                        });
+                    let (aoe_preview_mat, aoe_preview_indices): (Option<TileMaterial>, Vec<usize>) =
+                        if let Some(src_i) = aoe_source_idx {
+                            let t = board.tiles[src_i];
+                            (Some(t.material), board.aoe_neighbor_indices(t.pos, 3))
+                        } else {
+                            (None, Vec::new())
+                        };
+
                     let fog_boss = matches!(ascension.active_boss(), Some(BossKind::BrouillardJade));
                     for &idx in &draw_order {
                         let tile = board.tiles[idx];
@@ -7176,6 +7689,21 @@ async fn main() {
                             is_hint,
                             is_hov,
                         );
+                        if aoe_preview_indices.contains(&idx) {
+                            let pulse = (t_now * 7.5).sin() * 0.5 + 0.5;
+                            let (fill_c, rim_c) = match aoe_preview_mat {
+                                Some(TileMaterial::Bomb) => (
+                                    Color::new(1.0, 0.42, 0.14, 0.22 + pulse * 0.16),
+                                    Color::new(1.0, 0.58, 0.18, 0.85 + pulse * 0.15),
+                                ),
+                                _ => (
+                                    Color::new(0.74, 0.42, 1.0, 0.22 + pulse * 0.16),
+                                    Color::new(0.84, 0.58, 1.0, 0.85 + pulse * 0.15),
+                                ),
+                            };
+                            draw_rectangle(rect.x, rect.y, rect.w, rect.h, fill_c);
+                            draw_rectangle_lines(rect.x - 1.0, rect.y - 1.0, rect.w + 2.0, rect.h + 2.0, 2.5, rim_c);
+                        }
                     }
 
                     if !input_blocked
@@ -7205,10 +7733,151 @@ async fn main() {
                                             trio_on,
                                             jokers_disabled,
                                         ) {
+                                            // Special AOE: Bomb & Prism zone effects!
+                                            let bomb_centers: Vec<board::TilePos> = mv
+                                                .positions
+                                                .iter()
+                                                .zip(mv.specs.iter())
+                                                .filter(|(_, s)| s.material == TileMaterial::Bomb)
+                                                .map(|(&p, _)| p)
+                                                .collect();
+                                            let prism_centers: Vec<board::TilePos> = mv
+                                                .positions
+                                                .iter()
+                                                .zip(mv.specs.iter())
+                                                .filter(|(_, s)| s.material == TileMaterial::Prism)
+                                                .map(|(&p, _)| p)
+                                                .collect();
+                                            let mut bomb_aoe_base = 0i64;
+                                            if !bomb_centers.is_empty() {
+                                                let (hits, golds) = board.blast_scorch_neighbors(
+                                                    &bomb_centers,
+                                                    3,
+                                                    2 * bomb_centers.len(),
+                                                );
+                                                bomb_aoe_base = (hits.len() as i64) * 25;
+                                                sounds.play_blast();
+                                                screen_shake = screen_shake.max(8.0);
+                                                for bp in &bomb_centers {
+                                                    let br = metrics.face_rect(bp.x, bp.y, bp.z);
+                                                    shockwaves.push(Shockwave::new(
+                                                        br.x + br.w * 0.5,
+                                                        br.y + br.h * 0.5,
+                                                        metrics.tile_w * 2.4,
+                                                        Color::from_rgba(255, 118, 42, 240),
+                                                    ));
+                                                }
+                                                for hp in &hits {
+                                                    let hr = metrics.face_rect(hp.x, hp.y, hp.z);
+                                                    Particle::spawn_burst(
+                                                        &mut particles,
+                                                        hr.x + hr.w * 0.5,
+                                                        hr.y + hr.h * 0.5,
+                                                        8,
+                                                        Color::from_rgba(255, 138, 48, 255),
+                                                        0.9,
+                                                    );
+                                                }
+                                                for gp in &golds {
+                                                    let gr = metrics.face_rect(gp.x, gp.y, gp.z);
+                                                    Particle::spawn_burst(
+                                                        &mut particles,
+                                                        gr.x + gr.w * 0.5,
+                                                        gr.y + gr.h * 0.5,
+                                                        14,
+                                                        Color::from_rgba(255, 218, 64, 255),
+                                                        1.05,
+                                                    );
+                                                }
+                                            }
+                                            let mut prism_aoe_mult = 0i64;
+                                            if !prism_centers.is_empty() {
+                                                let ref_suit = mv
+                                                    .specs
+                                                    .iter()
+                                                    .find(|s| s.material != TileMaterial::Joker)
+                                                    .map(|s| s.kind.suit())
+                                                    .unwrap_or(mv.specs[0].kind.suit());
+                                                let (hits, same_suit) = board.prism_resonance_neighbors(
+                                                    &prism_centers,
+                                                    ref_suit,
+                                                    3,
+                                                );
+                                                prism_aoe_mult = (hits.len() + same_suit) as i64;
+                                                sounds.play_blast();
+                                                for pp in &prism_centers {
+                                                    let pr = metrics.face_rect(pp.x, pp.y, pp.z);
+                                                    shockwaves.push(Shockwave::new(
+                                                        pr.x + pr.w * 0.5,
+                                                        pr.y + pr.h * 0.5,
+                                                        metrics.tile_w * 2.4,
+                                                        Color::from_rgba(196, 122, 255, 240),
+                                                    ));
+                                                }
+                                                for hp in &hits {
+                                                    let hr = metrics.face_rect(hp.x, hp.y, hp.z);
+                                                    Particle::spawn_burst(
+                                                        &mut particles,
+                                                        hr.x + hr.w * 0.5,
+                                                        hr.y + hr.h * 0.5,
+                                                        8,
+                                                        Color::from_rgba(196, 126, 255, 255),
+                                                        0.9,
+                                                    );
+                                                }
+                                            }
+
                                             let jade_rem = board.active_jade_count();
                                             let bag_j = ascension.bag.joker_count();
-                                            let (_base, mult, total, coins_gained, penalty, speed_ok, forge_hit) =
-                                                ascension.score_move(&mv, jade_rem, 0, bag_j, &meta);
+                                            let (_base, mult, total, coins_gained, penalty, speed_ok, forge_hit, seq_done) =
+                                                ascension.score_move_ext(
+                                                    &mv,
+                                                    jade_rem,
+                                                    0,
+                                                    bomb_aoe_base,
+                                                    prism_aoe_mult,
+                                                    bag_j,
+                                                    &meta,
+                                                );
+                                            if seq_done {
+                                                sounds.play_sequence_complete();
+                                                ascension.active_sequence =
+                                                    AscensionRun::roll_sequence(&mut ui_rng, ascension.act);
+                                                let p_mid = mv.positions[1];
+                                                let rm = metrics.face_rect(p_mid.x, p_mid.y, p_mid.z);
+                                                floating_texts.push(FloatingText::new(
+                                                    "SEQUENCE IMPERIALE !",
+                                                    rm.x + rm.w * 0.5,
+                                                    rm.y - 24.0,
+                                                    Color::from_rgba(255, 224, 78, 255),
+                                                    26.0,
+                                                ));
+                                            }
+                                            // Special Tile: Glass 25% shatter roll after scoring!
+                                            for (pos, spec) in mv.positions.iter().zip(mv.specs.iter()) {
+                                                if spec.material == TileMaterial::Glass
+                                                    && ui_rng.gen_range(4) == 0
+                                                {
+                                                    ascension.bag.shatter_glass_pair(spec.kind);
+                                                    sounds.play_glass_shatter();
+                                                    let gr = metrics.face_rect(pos.x, pos.y, pos.z);
+                                                    Particle::spawn_burst(
+                                                        &mut particles,
+                                                        gr.x + gr.w * 0.5,
+                                                        gr.y + gr.h * 0.5,
+                                                        22,
+                                                        Color::from_rgba(138, 238, 255, 255),
+                                                        1.25,
+                                                    );
+                                                    floating_texts.push(FloatingText::new(
+                                                        "VERRE BRISE !",
+                                                        gr.x + gr.w * 0.5,
+                                                        gr.y - 10.0,
+                                                        Color::from_rgba(138, 238, 255, 255),
+                                                        22.0,
+                                                    ));
+                                                }
+                                            }
                                             if forge_hit {
                                                 let changed = board.transform_free_tiles(TileMaterial::Gold, 1, None);
                                                 for gp in changed {
@@ -7483,8 +8152,12 @@ async fn main() {
                                         if let Some(mv) = board.remove_pair_ext(a, b, mirror_on, vortex_on, trio_on, jokers_disabled) {
                                             let jade_rem = board.active_jade_count();
                                             let bag_j = ascension.bag.joker_count();
-                                            let (_b, _m, total, _cg, _pen, speed_ok, forge_hit) =
+                                            let (_b, _m, total, _cg, _pen, speed_ok, forge_hit, seq_done) =
                                                 ascension.score_move(&mv, jade_rem, 0, bag_j, &meta);
+                                            if seq_done {
+                                                sounds.play_sequence_complete();
+                                                ascension.active_sequence = AscensionRun::roll_sequence(&mut ui_rng, ascension.act);
+                                            }
                                             if forge_hit {
                                                 let _ = board.transform_free_tiles(TileMaterial::Gold, 1, None);
                                             }
@@ -7564,8 +8237,12 @@ async fn main() {
                                             if let Some(mv) = board.remove_pair_ext(a, b, mirror_on, vortex_on, trio_on, jokers_disabled) {
                                                 let jade_rem = board.active_jade_count();
                                                 let bag_j = ascension.bag.joker_count();
-                                                let (_b, _m, tot, _cg, _pen, _sp, _fh) =
+                                                let (_b, _m, tot, _cg, _pen, _sp, _fh, seq_done) =
                                                     ascension.score_move(&mv, jade_rem, 0, bag_j, &meta);
+                                                if seq_done {
+                                                    sounds.play_sequence_complete();
+                                                    ascension.active_sequence = AscensionRun::roll_sequence(&mut ui_rng, ascension.act);
+                                                }
                                                 cleared_pts += tot;
                                                 hits += 1;
                                             }
@@ -8501,6 +9178,202 @@ async fn main() {
                     );
                 }
 
+                // Act Roadmap strip (Wave 1 -> Wave 2 -> Wave 3 BOSS) + Skip Combat & Rollback Wave
+                let roadmap_h = if portrait_sh { 54.0 } else if compact_sh { 34.0 } else { 42.0 };
+                let roadmap_y = cards_top;
+                let cards_top = cards_top + roadmap_h + 6.0;
+                {
+                    let (disp_act, cleared_in_act) = if ascension.round_in_act >= 3 {
+                        (ascension.act + 1, 0usize)
+                    } else {
+                        (ascension.act, ascension.round_in_act)
+                    };
+                    let rx = if compact_sh || portrait_sh { 8.0 } else { 24.0 };
+                    let rw = sw - rx * 2.0;
+                    draw_rectangle(rx, roadmap_y, rw, roadmap_h, Color::from_rgba(14, 32, 24, 232));
+                    draw_rectangle_lines(rx, roadmap_y, rw, roadmap_h, 1.5, Color::from_rgba(196, 174, 112, 185));
+
+                    let (can_skip, _skip_act, skip_r, skip_reward_lbl) = ascension.skip_wave_info(&meta);
+                    let can_rb = ascension.can_rollback_wave();
+                    let rb_cost = ascension.rollback_wave_cost();
+
+                    let action_w = if portrait_sh { rw - 12.0 } else { (rw * 0.44).clamp(240.0, 420.0) };
+                    let nodes_w = if portrait_sh { rw - 12.0 } else { (rw - action_w - 20.0).max(200.0) };
+                    let node_h = if portrait_sh { 22.0 } else { roadmap_h - 10.0 };
+                    let node_y = roadmap_y + if portrait_sh { 4.0 } else { 5.0 };
+                    let node_gap = 6.0;
+                    let node_w = ((nodes_w - node_gap * 2.0) / 3.0).max(58.0);
+
+                    for w_idx in 1..=3usize {
+                        let nx = rx + 6.0 + (w_idx - 1) as f32 * (node_w + node_gap);
+                        let nr = Rect::new(nx, node_y, node_w, node_h);
+                        let is_done = w_idx <= cleared_in_act;
+                        let is_next = w_idx == cleared_in_act + 1;
+                        let is_boss = w_idx == 3;
+                        let tgt = AscensionRun::target_for_round(disp_act, w_idx);
+                        let bg = if is_done {
+                            Color::from_rgba(26, 76, 48, 230)
+                        } else if is_next && is_boss {
+                            Color::from_rgba(116, 32, 34, 245)
+                        } else if is_next {
+                            Color::from_rgba(52, 68, 36, 245)
+                        } else if is_boss {
+                            Color::from_rgba(64, 24, 28, 215)
+                        } else {
+                            Color::from_rgba(24, 40, 34, 215)
+                        };
+                        let border = if is_next {
+                            Color::from_rgba(255, 218, 86, 255)
+                        } else if is_done {
+                            Color::from_rgba(88, 224, 146, 220)
+                        } else if is_boss {
+                            Color::from_rgba(232, 92, 82, 200)
+                        } else {
+                            Color::from_rgba(112, 144, 126, 160)
+                        };
+                        draw_rectangle(nr.x, nr.y, nr.w, nr.h, bg);
+                        draw_rectangle_lines(nr.x, nr.y, nr.w, nr.h, if is_next { 2.0 } else { 1.2 }, border);
+                        let lbl = if is_boss {
+                            format!("BOSS {}", format_compact_score(tgt))
+                        } else if is_done {
+                            format!("M{w_idx} OK")
+                        } else {
+                            format!("M{w_idx} {}", format_compact_score(tgt))
+                        };
+                        let mut fs = if portrait_sh || compact_sh { 12.0f32 } else { 15.0f32 };
+                        while fs > 10.0 && measure_text(&lbl, None, fs as u16, 1.0).width > nr.w - 6.0 {
+                            fs -= 1.0;
+                        }
+                        let ld = measure_text(&lbl, None, fs as u16, 1.0);
+                        draw_text(
+                            &lbl,
+                            nr.x + (nr.w - ld.width) * 0.5,
+                            nr.y + nr.h * 0.5 + fs * 0.34,
+                            fs,
+                            if is_boss {
+                                Color::from_rgba(255, 206, 186, 255)
+                            } else if is_done {
+                                Color::from_rgba(144, 244, 182, 255)
+                            } else {
+                                WHITE
+                            },
+                        );
+                    }
+
+                    // Strategic buttons: Skip Combat (non-Boss trade-off) + Rollback Wave (1x/Act)
+                    let act_y = if portrait_sh { roadmap_y + 28.0 } else { roadmap_y + 5.0 };
+                    let act_h = if portrait_sh { 22.0 } else { roadmap_h - 10.0 };
+                    let act_x0 = if portrait_sh { rx + 6.0 } else { rx + rw - action_w - 6.0 };
+                    let skip_w = action_w * 0.58 - 4.0;
+                    let rb_w = action_w * 0.42 - 2.0;
+
+                    let skip_lbl = if can_skip {
+                        format!("Skip M{skip_r} -> {skip_reward_lbl}")
+                    } else {
+                        "Boss non-skippable".to_string()
+                    };
+                    let mut skip_btn = Button::new(
+                        Rect::new(act_x0, act_y, skip_w, act_h),
+                        skip_lbl,
+                        if can_skip {
+                            Color::from_rgba(88, 66, 128, 255)
+                        } else {
+                            Color::from_rgba(58, 42, 46, 200)
+                        },
+                    );
+                    skip_btn.enabled = !input_blocked && can_skip;
+                    if skip_btn.draw_and_check() {
+                        sounds.play_ui_click();
+                        let before_u = UnlockSnapshot::capture(&meta);
+                        if let Some(msg) = ascension.execute_skip_wave(&mut ui_rng, &mut meta) {
+                            collect_new_unlocks(&before_u, &meta, &mut pending_unlock_recap, &mut unlock_banner);
+                            save::save_state(&settings, sounds.enabled, &meta);
+                            if ascension.starter == AscensionStarter::Architecte {
+                                architect_board = ArchitectBoard::new(&ascension.bag, ui_rng.next_u64());
+                                selected_hand = Some(0);
+                            } else {
+                                board = new_ascension_board(&ascension, &mut ui_rng);
+                            }
+                            saved_run_summary = persist_ascension_run(
+                                save::SavedAscensionPhase::Playing,
+                                &ascension,
+                                &board,
+                                &architect_board,
+                            );
+                            view_zoom = 1.0;
+                            view_pan = Vec2::ZERO;
+                            modal_grace = 0.0;
+                            selected = None;
+                            hint_pair = None;
+                            floating_texts.clear();
+                            flying_tokens.clear();
+                            particles.clear();
+                            shockwaves.clear();
+                            floating_texts.push(FloatingText::new(
+                                msg,
+                                sw * 0.5,
+                                sh * 0.34,
+                                Color::from_rgba(218, 172, 255, 255),
+                                26.0,
+                            ));
+                            state = GameState::Ascension;
+                        }
+                    }
+
+                    let rb_lbl = if ascension.rollback_used_in_act {
+                        "Rollback utilise".to_string()
+                    } else if rb_cost == 0 {
+                        format!("Rejouer M{} (Gratuit)", ascension.round_in_act)
+                    } else {
+                        format!("Rejouer M{} ({rb_cost}P)", ascension.round_in_act)
+                    };
+                    let mut rb_btn = Button::new(
+                        Rect::new(act_x0 + skip_w + 6.0, act_y, rb_w, act_h),
+                        rb_lbl,
+                        if can_rb {
+                            Color::from_rgba(38, 102, 118, 255)
+                        } else {
+                            Color::from_rgba(44, 52, 56, 195)
+                        },
+                    );
+                    rb_btn.enabled = !input_blocked && can_rb;
+                    if rb_btn.draw_and_check() {
+                        sounds.play_shuffle();
+                        if ascension.execute_rollback_wave(&mut ui_rng, &mut meta) {
+                            save::save_state(&settings, sounds.enabled, &meta);
+                            if ascension.starter == AscensionStarter::Architecte {
+                                architect_board = ArchitectBoard::new(&ascension.bag, ui_rng.next_u64());
+                                selected_hand = Some(0);
+                            } else {
+                                board = new_ascension_board(&ascension, &mut ui_rng);
+                            }
+                            saved_run_summary = persist_ascension_run(
+                                save::SavedAscensionPhase::Playing,
+                                &ascension,
+                                &board,
+                                &architect_board,
+                            );
+                            view_zoom = 1.0;
+                            view_pan = Vec2::ZERO;
+                            modal_grace = 0.0;
+                            selected = None;
+                            hint_pair = None;
+                            floating_texts.clear();
+                            flying_tokens.clear();
+                            particles.clear();
+                            shockwaves.clear();
+                            floating_texts.push(FloatingText::new(
+                                format!("ROLLBACK : Vague M{} !", ascension.round_in_act),
+                                sw * 0.5,
+                                sh * 0.34,
+                                Color::from_rgba(124, 232, 248, 255),
+                                26.0,
+                            ));
+                            state = GameState::Ascension;
+                        }
+                    }
+                }
+
                 let (bh, bottom_margin, bottom_pad) = if portrait_sh {
                     let bh = if sh < 620.0 { 42.0 } else { 48.0 };
                     let bm = 10.0;
@@ -8514,6 +9387,8 @@ async fn main() {
                 let full_talismans = ascension.talismans.len() >= 4;
                 let full_seals = ascension.seals.len() >= 2;
                 let full_spells = ascension.spells.len() >= ascension.max_spell_slots();
+                let max_tal_sell = ascension.max_talisman_sell_value();
+                let max_seal_sell = ascension.max_seal_sell_value();
                 let mut buy_idx: Option<usize> = None;
 
                 if portrait_sh {
@@ -8534,7 +9409,16 @@ async fn main() {
                             let j = i - 3;
                             Rect::new(row1_x0 + j as f32 * (row1_w + card_gap), cards_top + row_h + card_gap, row1_w, row_h)
                         };
-                        if item.draw_card(&assets, rect, ascension.coins, full_talismans, full_seals, full_spells) && !input_blocked {
+                        let sctx = ShopCardContext {
+                            coins: ascension.coins,
+                            talisman_slots_full: full_talismans,
+                            seal_slots_full: full_seals,
+                            spell_slots_full: full_spells,
+                            max_talisman_sell: max_tal_sell,
+                            max_seal_sell: max_seal_sell,
+                            is_pending_replace: ascension.pending_replace_shop_idx == Some(i),
+                        };
+                        if item.draw_card(&assets, rect, sctx) && !input_blocked {
                             buy_idx = Some(i);
                         }
                     }
@@ -8553,22 +9437,35 @@ async fn main() {
                             card_w,
                             card_h,
                         );
-                        if item.draw_card(
-                            &assets,
-                            rect,
-                            ascension.coins,
-                            full_talismans,
-                            full_seals,
-                            full_spells,
-                        ) && !input_blocked
-                        {
+                        let sctx = ShopCardContext {
+                            coins: ascension.coins,
+                            talisman_slots_full: full_talismans,
+                            seal_slots_full: full_seals,
+                            spell_slots_full: full_spells,
+                            max_talisman_sell: max_tal_sell,
+                            max_seal_sell: max_seal_sell,
+                            is_pending_replace: ascension.pending_replace_shop_idx == Some(i),
+                        };
+                        if item.draw_card(&assets, rect, sctx) && !input_blocked {
                             buy_idx = Some(i);
                         }
                     }
                 }
 
                 if let Some(i) = buy_idx {
-                    if ascension.purchase_shop_item(i, &mut ui_rng) {
+                    let needs_replace = ascension.shop_items.get(i).is_some_and(|it| {
+                        (matches!(it.offer, ShopOffer::Talisman(_, 1)) && full_talismans)
+                            || (matches!(it.offer, ShopOffer::RuleSeal(_)) && full_seals)
+                    });
+                    if needs_replace {
+                        if ascension.pending_replace_shop_idx == Some(i) {
+                            ascension.pending_replace_shop_idx = None;
+                        } else {
+                            ascension.pending_replace_shop_idx = Some(i);
+                        }
+                        sounds.play_select();
+                    } else if ascension.purchase_shop_item(i, &mut ui_rng) {
+                        ascension.pending_replace_shop_idx = None;
                         sounds.play_shop_buy();
                         save::save_state(&settings, sounds.enabled, &meta);
                         saved_run_summary = persist_ascension_run(
@@ -8782,7 +9679,7 @@ async fn main() {
             ActiveModal::BagWorkshop => {
                 let s_counts = ascension.bag.suit_pair_counts();
                 let d_counts = ascension.bag.digit_pair_counts();
-                let mats = ascension.bag.material_counts();
+                let mats = ascension.bag.material_counts_ext();
                 let w_act = draw_bag_workshop_modal(
                     &assets,
                     ascension.coins,
