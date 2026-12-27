@@ -940,6 +940,36 @@ impl Board {
             .count() as i32
     }
 
+    /// Used by `BossKind::DevoreurFamille`: picks a random active suit that has at least one
+    /// matching pair of identical `TileKind` on the board and removes that pair (preserving solvability).
+    pub fn devour_random_suit_pair(&mut self) -> Option<(Suit, Vec<TilePos>)> {
+        let mut by_kind: Vec<(TileKind, Vec<usize>)> = Vec::new();
+        for (i, t) in self.tiles.iter().enumerate() {
+            if !t.active || t.material == TileMaterial::Stone {
+                continue;
+            }
+            if let Some((_, list)) = by_kind.iter_mut().find(|(k, _)| *k == t.kind) {
+                list.push(i);
+            } else {
+                by_kind.push((t.kind, vec![i]));
+            }
+        }
+        let candidates: Vec<(TileKind, Vec<usize>)> = by_kind
+            .into_iter()
+            .filter(|(_, idxs)| idxs.len() >= 2)
+            .collect();
+        if candidates.is_empty() {
+            return None;
+        }
+        let (kind, mut idxs) = candidates[self.rng.gen_range(candidates.len())].clone();
+        self.rng.shuffle(&mut idxs);
+        let a = idxs[0];
+        let b = idxs[1];
+        self.tiles[a].active = false;
+        self.tiles[b].active = false;
+        Some((kind.suit(), vec![self.tiles[a].pos, self.tiles[b].pos]))
+    }
+
     /// Returns active non-Stone tile indices within `radius_xy` half-tile units and `|dz| <= 1` of `center`.
     pub fn aoe_neighbor_indices(&self, center: TilePos, radius_xy: i32) -> Vec<usize> {
         self.tiles

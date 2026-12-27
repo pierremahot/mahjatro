@@ -56,6 +56,10 @@ fn talisman_key(t: TalismanKind) -> &'static str {
         TalismanKind::EclatDeCristal => "EclatDeCristal",
         TalismanKind::HorlogeCeleste => "HorlogeCeleste",
         TalismanKind::MiroirImperial => "MiroirImperial",
+        TalismanKind::EclatBrise => "EclatBrise",
+        TalismanKind::CiseauxMoine => "CiseauxMoine",
+        TalismanKind::ChaudronAlchimique => "ChaudronAlchimique",
+        TalismanKind::ElanSequence => "ElanSequence",
     }
 }
 
@@ -170,13 +174,14 @@ fn preset_index_from_key(key: &str) -> Option<usize> {
     PRESET_KEYS.iter().position(|&k| k == key)
 }
 
-const BOSS_KEYS: [&str; 6] = [
+const BOSS_KEYS: [&str; 7] = [
     "BrouillardJade",
     "VentContraire",
     "TaxeImperiale",
     "CoupureCombo",
     "OeilDeVerite",
     "SceauDuSilence",
+    "DevoreurFamille",
 ];
 
 fn boss_key(id: u8) -> &'static str {
@@ -584,7 +589,7 @@ pub fn deserialize(raw: &str) -> Option<LoadedSave> {
             }
             "boss_defeat_counts" => {
                 recognized_keys += 1;
-                for (i, part) in val.split(',').enumerate().take(6) {
+                for (i, part) in val.split(',').enumerate().take(7) {
                     if let Ok(n) = part.trim().parse::<usize>() {
                         meta.boss_defeat_counts[i] = meta.boss_defeat_counts[i].max(n);
                         if n > 0 && !meta.seen_boss_ids.contains(&(i as u8)) {
@@ -595,7 +600,7 @@ pub fn deserialize(raw: &str) -> Option<LoadedSave> {
             }
             "boss_best_scores" => {
                 recognized_keys += 1;
-                for (i, part) in val.split(',').enumerate().take(6) {
+                for (i, part) in val.split(',').enumerate().take(7) {
                     if let Ok(n) = part.trim().parse::<i64>() {
                         meta.boss_best_scores[i] = meta.boss_best_scores[i].max(n);
                     }
@@ -790,7 +795,7 @@ pub fn merge_meta_progress(local: &MetaProgress, remote: &MetaProgress) -> MetaP
     merged.total_gold_pairs = merged.total_gold_pairs.max(remote.total_gold_pairs);
     merged.best_jade_held = merged.best_jade_held.max(remote.best_jade_held);
     merged.total_bosses_defeated = merged.total_bosses_defeated.max(remote.total_bosses_defeated);
-    for i in 0..6 {
+    for i in 0..7 {
         merged.boss_defeat_counts[i] = merged.boss_defeat_counts[i].max(remote.boss_defeat_counts[i]);
         merged.boss_best_scores[i] = merged.boss_best_scores[i].max(remote.boss_best_scores[i]);
     }
@@ -1154,6 +1159,7 @@ fn encode_boss(boss: BossKind) -> String {
         BossKind::CoupureCombo => "CoupureCombo".to_string(),
         BossKind::OeilDeVerite => "OeilDeVerite".to_string(),
         BossKind::SceauDuSilence => "SceauDuSilence".to_string(),
+        BossKind::DevoreurFamille => "DevoreurFamille".to_string(),
     }
 }
 
@@ -1171,6 +1177,7 @@ fn decode_boss(tok: &str) -> Option<BossKind> {
         "CoupureCombo" => Some(BossKind::CoupureCombo),
         "OeilDeVerite" => Some(BossKind::OeilDeVerite),
         "SceauDuSilence" => Some(BossKind::SceauDuSilence),
+        "DevoreurFamille" => Some(BossKind::DevoreurFamille),
         _ => None,
     }
 }

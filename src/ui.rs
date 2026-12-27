@@ -1427,10 +1427,14 @@ pub enum TalismanKind {
     EclatDeCristal,
     HorlogeCeleste,
     MiroirImperial,
+    EclatBrise,
+    CiseauxMoine,
+    ChaudronAlchimique,
+    ElanSequence,
 }
 
 impl TalismanKind {
-    pub fn all() -> [TalismanKind; 34] {
+    pub fn all() -> [TalismanKind; 38] {
         [
             TalismanKind::JadePur,
             TalismanKind::FlammeRouge,
@@ -1466,6 +1470,10 @@ impl TalismanKind {
             TalismanKind::EclatDeCristal,
             TalismanKind::HorlogeCeleste,
             TalismanKind::MiroirImperial,
+            TalismanKind::EclatBrise,
+            TalismanKind::CiseauxMoine,
+            TalismanKind::ChaudronAlchimique,
+            TalismanKind::ElanSequence,
         ]
     }
 
@@ -1505,6 +1513,10 @@ impl TalismanKind {
             TalismanKind::EclatDeCristal => 31,
             TalismanKind::HorlogeCeleste => 32,
             TalismanKind::MiroirImperial => 33,
+            TalismanKind::EclatBrise => 34,
+            TalismanKind::CiseauxMoine => 35,
+            TalismanKind::ChaudronAlchimique => 36,
+            TalismanKind::ElanSequence => 37,
         }
     }
 
@@ -1549,6 +1561,10 @@ impl TalismanKind {
             TalismanKind::EclatDeCristal => format!("+{}Bz2", [0, 40, 75, 120][lv]),
             TalismanKind::HorlogeCeleste => format!("+{}M+", lv),
             TalismanKind::MiroirImperial => ["", "x1.8*", "x2.4*", "x3.2*"][lv].to_string(),
+            TalismanKind::EclatBrise => ["", "+0.4xV", "+0.6xV", "+0.8xV"][lv].to_string(),
+            TalismanKind::CiseauxMoine => ["", "+2M/P", "+3M/P", "+5M/P"][lv].to_string(),
+            TalismanKind::ChaudronAlchimique => ["", "+8B/S", "+14B/S", "+22B/S"][lv].to_string(),
+            TalismanKind::ElanSequence => ["", "+0.3xQ", "+0.5xQ", "+0.8xQ"][lv].to_string(),
         }
     }
 
@@ -1588,6 +1604,10 @@ impl TalismanKind {
             TalismanKind::EclatDeCristal => "Eclat de Cristal",
             TalismanKind::HorlogeCeleste => "Horloge Celeste",
             TalismanKind::MiroirImperial => "Miroir Imperial",
+            TalismanKind::EclatBrise => "Eclat Brise",
+            TalismanKind::CiseauxMoine => "Ciseaux du Moine",
+            TalismanKind::ChaudronAlchimique => "Chaudron Alchimique",
+            TalismanKind::ElanSequence => "Elan de Sequence",
         }
     }
 
@@ -1609,7 +1629,9 @@ impl TalismanKind {
             | TalismanKind::EclairJade
             | TalismanKind::PrismeYinYang
             | TalismanKind::EncreEternelle
-            | TalismanKind::EclatDeCristal => CardRarity::Rare,
+            | TalismanKind::EclatDeCristal
+            | TalismanKind::EclatBrise
+            | TalismanKind::CiseauxMoine => CardRarity::Rare,
             TalismanKind::SablierZen
             | TalismanKind::MasqueBouffon
             | TalismanKind::LingotImperial
@@ -1619,14 +1641,16 @@ impl TalismanKind {
             | TalismanKind::CatalyseurRunique
             | TalismanKind::VideZen
             | TalismanKind::HarmonieElements
-            | TalismanKind::HorlogeCeleste => CardRarity::Epique,
+            | TalismanKind::HorlogeCeleste
+            | TalismanKind::ChaudronAlchimique => CardRarity::Epique,
             TalismanKind::DragonEmpereur
             | TalismanKind::TroneDragon
             | TalismanKind::CouronneChaos
             | TalismanKind::EtoileCeleste
             | TalismanKind::CoeurDeJade
             | TalismanKind::CopisteImperial
-            | TalismanKind::MiroirImperial => CardRarity::Legendaire,
+            | TalismanKind::MiroirImperial
+            | TalismanKind::ElanSequence => CardRarity::Legendaire,
         }
     }
 
@@ -1652,7 +1676,10 @@ impl TalismanKind {
             TalismanKind::BourseJade
             | TalismanKind::MiroirOr
             | TalismanKind::LingotImperial
-            | TalismanKind::FourneauOr => TalismanCategory::Economie,
+            | TalismanKind::FourneauOr
+            | TalismanKind::EclatBrise
+            | TalismanKind::CiseauxMoine
+            | TalismanKind::ChaudronAlchimique => TalismanCategory::Economie,
             TalismanKind::SablierZen | TalismanKind::EclairJade | TalismanKind::HorlogeCeleste => {
                 TalismanCategory::Vitesse
             }
@@ -1664,7 +1691,8 @@ impl TalismanKind {
             | TalismanKind::EtoileCeleste
             | TalismanKind::CoeurDeJade
             | TalismanKind::CopisteImperial
-            | TalismanKind::MiroirImperial => TalismanCategory::Legendaire,
+            | TalismanKind::MiroirImperial
+            | TalismanKind::ElanSequence => TalismanCategory::Legendaire,
         }
     }
 
@@ -1837,6 +1865,18 @@ impl TalismanKind {
             (TalismanKind::MiroirImperial, 1) => "x1.8 Mult sur Boss ou paire Miroir/Vortex",
             (TalismanKind::MiroirImperial, 2) => "x2.4 Mult sur Boss ou paire Miroir/Vortex",
             (TalismanKind::MiroirImperial, _) => "x3.2 Mult sur Boss ou paire Miroir/Vortex",
+            (TalismanKind::EclatBrise, 1) => "+0.4 xMult par tuile Verre brisee (run)",
+            (TalismanKind::EclatBrise, 2) => "+0.6 xMult par tuile Verre brisee (run)",
+            (TalismanKind::EclatBrise, _) => "+0.8 xMult par tuile Verre brisee (run)",
+            (TalismanKind::CiseauxMoine, 1) => "+2 Mult par chiffre totalement purge du Sac",
+            (TalismanKind::CiseauxMoine, 2) => "+3 Mult par chiffre totalement purge du Sac",
+            (TalismanKind::CiseauxMoine, _) => "+5 Mult par chiffre totalement purge du Sac",
+            (TalismanKind::ChaudronAlchimique, 1) => "+8 Base par tuile speciale dans le Sac",
+            (TalismanKind::ChaudronAlchimique, 2) => "+14 Base par tuile speciale dans le Sac",
+            (TalismanKind::ChaudronAlchimique, _) => "+22 Base par tuile speciale dans le Sac",
+            (TalismanKind::ElanSequence, 1) => "+0.3 xMult par Sequence Imperiale reussie (run)",
+            (TalismanKind::ElanSequence, 2) => "+0.5 xMult par Sequence Imperiale reussie (run)",
+            (TalismanKind::ElanSequence, _) => "+0.8 xMult par Sequence Imperiale reussie (run)",
         }
         .to_string()
     }
@@ -1877,6 +1917,10 @@ impl TalismanKind {
             TalismanKind::EclatDeCristal => "+40 Base & +1 Mult sur etages z>=2",
             TalismanKind::HorlogeCeleste => "Paire rapide: +1 Mult permanent",
             TalismanKind::MiroirImperial => "x1.8 Mult sur Boss ou Miroir/Vortex",
+            TalismanKind::EclatBrise => "+0.4 xMult / Verre brise",
+            TalismanKind::CiseauxMoine => "+2 Mult / chiffre purge",
+            TalismanKind::ChaudronAlchimique => "+8 Base / tuile speciale",
+            TalismanKind::ElanSequence => "+0.3 xMult / Sequence",
         }
     }
 
@@ -1916,6 +1960,10 @@ impl TalismanKind {
             TalismanKind::EclatDeCristal => "Niv.1: +40/+1  |  Niv.2: +75/+2  |  Niv.3: +120/+3",
             TalismanKind::HorlogeCeleste => "Niv.1: +1M+  |  Niv.2: +2M+  |  Niv.3: +3M+",
             TalismanKind::MiroirImperial => "Niv.1: x1.8  |  Niv.2: x2.4  |  Niv.3: x3.2",
+            TalismanKind::EclatBrise => "Niv.1: +0.4x  |  Niv.2: +0.6x  |  Niv.3: +0.8x / Verre brise",
+            TalismanKind::CiseauxMoine => "Niv.1: +2M  |  Niv.2: +3M  |  Niv.3: +5M / chiffre purge",
+            TalismanKind::ChaudronAlchimique => "Niv.1: +8B  |  Niv.2: +14B  |  Niv.3: +22B / tuile speciale",
+            TalismanKind::ElanSequence => "Niv.1: +0.3x  |  Niv.2: +0.5x  |  Niv.3: +0.8x / Sequence",
         }
     }
 
@@ -1955,6 +2003,10 @@ impl TalismanKind {
             TalismanKind::EclatDeCristal => "Se combine a merveille avec Pic du Nuage et Sceau du Sommet !",
             TalismanKind::HorlogeCeleste => "Couplage redoutable avec Eclair de Jade et Sablier du Vent.",
             TalismanKind::MiroirImperial => "La terreur des Boss et le roi des combos Miroir / Vortex !",
+            TalismanKind::EclatBrise => "Chaque tuile Verre brisee renforce definitivement ce Talisman pour toute la run.",
+            TalismanKind::CiseauxMoine => "Purgez des chiffres dans l'Atelier du Sac pour faire exploser votre Mult.",
+            TalismanKind::ChaudronAlchimique => "Cumulez Or, Jade, Verre, Bombe et Prisme dans votre Sac pour un Base massif.",
+            TalismanKind::ElanSequence => "Completez des Sequences Imperiales en haut du plateau pour scaler en xMult !",
         }
     }
 
@@ -1994,6 +2046,10 @@ impl TalismanKind {
             TalismanKind::EclatDeCristal => Color::from_rgba(98, 228, 255, 255),
             TalismanKind::HorlogeCeleste => Color::from_rgba(128, 196, 255, 255),
             TalismanKind::MiroirImperial => Color::from_rgba(224, 148, 255, 255),
+            TalismanKind::EclatBrise => Color::from_rgba(122, 232, 255, 255),
+            TalismanKind::CiseauxMoine => Color::from_rgba(232, 168, 92, 255),
+            TalismanKind::ChaudronAlchimique => Color::from_rgba(186, 124, 248, 255),
+            TalismanKind::ElanSequence => Color::from_rgba(255, 214, 78, 255),
         }
     }
 }
@@ -2203,6 +2259,8 @@ pub enum BossKind {
     OeilDeVerite,
     /// Disables all passive Talismans on this Boss!
     SceauDuSilence,
+    /// Devours a random suit pair every 3 moves (2 in Phase 2)!
+    DevoreurFamille,
 }
 
 impl BossKind {
@@ -2214,6 +2272,7 @@ impl BossKind {
             BossKind::CoupureCombo => "BOSS: Coupure de Combo",
             BossKind::OeilDeVerite => "BOSS: Oeil de Verite",
             BossKind::SceauDuSilence => "BOSS: Sceau du Silence",
+            BossKind::DevoreurFamille => "BOSS: Le Devoreur",
         }
     }
 
@@ -2225,6 +2284,7 @@ impl BossKind {
             BossKind::CoupureCombo => "Kitsune",
             BossKind::OeilDeVerite => "Juge de Verite",
             BossKind::SceauDuSilence => "Moine du Silence",
+            BossKind::DevoreurFamille => "Kuro le Devoreur",
         }
     }
 
@@ -2236,6 +2296,7 @@ impl BossKind {
             BossKind::CoupureCombo => "Renard Coupe-Combo",
             BossKind::OeilDeVerite => "Oeil Inflexible",
             BossKind::SceauDuSilence => "Gardien Muet",
+            BossKind::DevoreurFamille => "Rongeur de Familles",
         }
     }
 
@@ -2247,6 +2308,7 @@ impl BossKind {
             BossKind::CoupureCombo => Color::from_rgba(218, 92, 212, 255),
             BossKind::OeilDeVerite => Color::from_rgba(248, 214, 96, 255),
             BossKind::SceauDuSilence => Color::from_rgba(164, 118, 214, 255),
+            BossKind::DevoreurFamille => Color::from_rgba(236, 68, 86, 255),
         }
     }
 
@@ -2258,6 +2320,7 @@ impl BossKind {
             BossKind::CoupureCombo => "\"Un seul faux pas et je coupe ta serie !\"",
             BossKind::OeilDeVerite => "\"Tes Jokers ne peuvent pas me tromper.\"",
             BossKind::SceauDuSilence => "\"Silence absolu : tes Talismans dorment.\"",
+            BossKind::DevoreurFamille => "\"Je vais devorer tes familles une par une !\"",
         }
     }
 
@@ -2269,6 +2332,7 @@ impl BossKind {
             BossKind::CoupureCombo => "\"Haha ! -40 pts sur ton changement !\"",
             BossKind::OeilDeVerite => "\"Illusion brisee ! Joker neutralise.\"",
             BossKind::SceauDuSilence => "\"Tes charmes restent muets ici.\"",
+            BossKind::DevoreurFamille => "\"Miam ! Une paire de moins sur ton plateau !\"",
         }
     }
 
@@ -2280,6 +2344,7 @@ impl BossKind {
             BossKind::CoupureCombo => "\"Aie ! Tu enchaines trop vite !\"",
             BossKind::OeilDeVerite => "\"Impossible ! Une telle purete...\"",
             BossKind::SceauDuSilence => "\"Ton pouvoir depasse le silence !\"",
+            BossKind::DevoreurFamille => "\"Impossible... tu scores plus vite que ma faim !\"",
         }
     }
 
@@ -2291,6 +2356,10 @@ impl BossKind {
             BossKind::CoupureCombo => "Changer de famille retire 40 pts".to_string(),
             BossKind::OeilDeVerite => "Jokers neutralises (aucun effet Joker)".to_string(),
             BossKind::SceauDuSilence => "Desactive la moitie gauche de vos Talismans !".to_string(),
+            BossKind::DevoreurFamille => {
+                "Detruit une paire d'une famille aleatoire tous les 3 coups (2 en Phase 2) !"
+                    .to_string()
+            }
         }
     }
 }
@@ -2319,8 +2388,8 @@ pub struct MetaProgress {
     pub total_gold_pairs: usize,
     pub best_jade_held: usize,
     pub total_bosses_defeated: usize,
-    pub boss_defeat_counts: [usize; 6],
-    pub boss_best_scores: [i64; 6],
+    pub boss_defeat_counts: [usize; 7],
+    pub boss_best_scores: [i64; 7],
     pub seen_talismans: Vec<TalismanKind>,
     pub seen_seals: Vec<RuleSealKind>,
     pub seen_spells: Vec<SpellKind>,
@@ -2352,8 +2421,8 @@ impl Default for MetaProgress {
             total_gold_pairs: 0,
             best_jade_held: 0,
             total_bosses_defeated: 0,
-            boss_defeat_counts: [0; 6],
-            boss_best_scores: [0; 6],
+            boss_defeat_counts: [0; 7],
+            boss_best_scores: [0; 7],
             seen_talismans: Vec::new(),
             seen_seals: Vec::new(),
             seen_spells: Vec::new(),
@@ -2372,6 +2441,7 @@ impl MetaProgress {
             BossKind::CoupureCombo => 3,
             BossKind::OeilDeVerite => 4,
             BossKind::SceauDuSilence => 5,
+            BossKind::DevoreurFamille => 6,
         }
     }
 
@@ -2444,7 +2514,7 @@ impl MetaProgress {
             + RuleSealKind::all().len()
             + SpellKind::all().len()
             + ScoreEffectTier::all().len()
-            + 6
+            + 7
             + SpecialTileCodex::all().len()
     }
 

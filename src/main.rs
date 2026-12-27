@@ -135,6 +135,8 @@ struct AscensionRun {
     boss_neutralized: bool,
     spell_cast_this_round: bool,
     run_spells_cast: usize,
+    run_glass_shattered: usize,
+    run_sequences_completed: usize,
     encre_bonus_base: i64,
     fourneau_bonus_mult: i64,
     horloge_bonus_mult: i64,
@@ -243,6 +245,8 @@ impl AscensionRun {
             boss_neutralized: false,
             spell_cast_this_round: false,
             run_spells_cast: 0,
+            run_glass_shattered: 0,
+            run_sequences_completed: 0,
             encre_bonus_base: 0,
             fourneau_bonus_mult: 0,
             horloge_bonus_mult: 0,
@@ -528,6 +532,7 @@ impl AscensionRun {
         ];
         if act >= 2 {
             pool.push(BossKind::OeilDeVerite);
+            pool.push(BossKind::DevoreurFamille);
         }
         if act >= 3 {
             pool.push(BossKind::SceauDuSilence);
@@ -548,24 +553,24 @@ impl AscensionRun {
 
     fn target_for_round(act: usize, round: usize) -> i64 {
         match (act, round) {
-            (1, 1) => 300,
-            (1, 2) => 550,
-            (1, 3) => 850,
-            (2, 1) => 1_350,
-            (2, 2) => 2_000,
-            (2, 3) => 3_000,
-            (3, 1) => 4_500,
-            (3, 2) => 6_800,
-            (3, 3) => 10_000,
-            (4, 1) => 14_500,
-            (4, 2) => 22_000,
-            (4, 3) => 32_000,
+            (1, 1) => 320,
+            (1, 2) => 580,
+            (1, 3) => 950,
+            (2, 1) => 1_550,
+            (2, 2) => 2_400,
+            (2, 3) => 3_800,
+            (3, 1) => 5_600,
+            (3, 2) => 8_600,
+            (3, 3) => 13_500,
+            (4, 1) => 19_500,
+            (4, 2) => 30_000,
+            (4, 3) => 46_000,
             (a, r) => {
-                let base = 32_000.0 * 2.85_f64.powi((a as i32) - 4);
+                let base = 46_000.0 * 3.0_f64.powi((a as i32) - 4);
                 let mult = match r {
                     1 => 1.0,
-                    2 => 1.5,
-                    _ => 2.2,
+                    2 => 1.55,
+                    _ => 2.35,
                 };
                 (base * mult).round() as i64
             }
@@ -1017,6 +1022,41 @@ impl AscensionRun {
                     let factor = [1.0f64, 1.8, 2.4, 3.2][lv_u];
                     *mult = ((*mult as f64) * factor).round() as i64;
                     return Some((format!("x{factor:.1} M!"), col_xmult, true));
+                }
+            }
+            TalismanKind::EclatBrise => {
+                if self.run_glass_shattered > 0 {
+                    let step = [0.0f64, 0.4, 0.6, 0.8][lv_u];
+                    let factor = 1.0 + step * self.run_glass_shattered as f64;
+                    *mult = ((*mult as f64) * factor).round() as i64;
+                    return Some((format!("x{factor:.1} M"), col_xmult, true));
+                }
+            }
+            TalismanKind::CiseauxMoine => {
+                let purged = 9usize.saturating_sub(self.bag.distinct_digits_remaining());
+                if purged > 0 {
+                    let per = [0i64, 2, 3, 5][lv_u];
+                    let add = per * purged as i64;
+                    *mult += add;
+                    return Some((format!("+{add} M"), col_mult, false));
+                }
+            }
+            TalismanKind::ChaudronAlchimique => {
+                let ext = self.bag.material_counts_ext();
+                let specials: usize = ext.iter().sum();
+                if specials > 0 {
+                    let per = [0i64, 8, 14, 22][lv_u];
+                    let add = per * specials as i64;
+                    *base += add;
+                    return Some((format!("+{add} B"), col_base, false));
+                }
+            }
+            TalismanKind::ElanSequence => {
+                if self.run_sequences_completed > 0 {
+                    let step = [0.0f64, 0.3, 0.5, 0.8][lv_u];
+                    let factor = 1.0 + step * self.run_sequences_completed as f64;
+                    *mult = ((*mult as f64) * factor).round() as i64;
+                    return Some((format!("x{factor:.1} M"), col_xmult, true));
                 }
             }
             TalismanKind::SceauCombo | TalismanKind::CopisteImperial => {}
@@ -1549,6 +1589,7 @@ impl AscensionRun {
             .active_sequence
             .advance(non_joker_suit, move_digit, move_has_special);
         if seq_completed {
+            self.run_sequences_completed += 1;
             let tenths = self.active_sequence.reward_mult_tenths;
             let rc = self.active_sequence.reward_coins;
             mult = ((mult * tenths + 5) / 10).max(mult + 1);
@@ -2218,7 +2259,7 @@ impl AscensionRun {
             if !self.defeated_boss_ids.contains(&bid) {
                 self.defeated_boss_ids.push(bid);
             }
-            if self.defeated_boss_ids.len() >= 6 {
+            if self.defeated_boss_ids.len() >= 7 {
                 self.defeated_boss_ids.clear();
             }
             // Catalyseur Runique grants a free random unlocked Spell after defeating a Boss!
@@ -2373,13 +2414,14 @@ impl AscensionRun {
     }
 }
 
-const ALL_BOSSES: [BossKind; 6] = [
+const ALL_BOSSES: [BossKind; 7] = [
     BossKind::BrouillardJade,
     BossKind::VentContraire(Suit::Bamboo),
     BossKind::TaxeImperiale,
     BossKind::CoupureCombo,
     BossKind::OeilDeVerite,
     BossKind::SceauDuSilence,
+    BossKind::DevoreurFamille,
 ];
 
 fn build_saved_run(
@@ -2513,6 +2555,8 @@ fn restore_saved_run(
         boss_neutralized: saved.boss_neutralized,
         spell_cast_this_round: saved.spell_cast_this_round,
         run_spells_cast: saved.run_spells_cast,
+        run_glass_shattered: 0,
+        run_sequences_completed: 0,
         encre_bonus_base: saved.encre_bonus_base,
         fourneau_bonus_mult: saved.fourneau_bonus_mult,
         horloge_bonus_mult: saved.horloge_bonus_mult,
@@ -3701,6 +3745,11 @@ fn draw_boss_ambient_vfx(boss: BossKind, sw: f32, sh: f32, top_h: f32, bottom_h:
                 draw_circle_lines(sw * 0.58, top_h + area_h * 0.5, r + pulse * 14.0, 2.0, Color::new(ac.r, ac.g, ac.b, 0.12));
             }
         }
+        BossKind::DevoreurFamille => {
+            let pulse = (t * 3.2).sin() * 0.5 + 0.5;
+            draw_circle_lines(sw * 0.58, top_h + area_h * 0.5, 130.0 + pulse * 70.0, 3.0, Color::new(ac.r, ac.g, ac.b, 0.18));
+            draw_circle_lines(sw * 0.58, top_h + area_h * 0.5, 220.0 - pulse * 35.0, 2.0, Color::new(ac.r, ac.g, ac.b, 0.12));
+        }
     }
 }
 
@@ -4386,7 +4435,7 @@ impl LayoutProfile {
     }
 }
 
-const APP_VERSION: &str = "v24";
+const APP_VERSION: &str = "v25";
 
 /// Draws a subtle version watermark along the bottom edge of every screen.
 fn draw_version_watermark(sw: f32, sh: f32, state: GameState, layout: LayoutProfile) {
@@ -8030,6 +8079,7 @@ async fn main() {
                                                     && ui_rng.gen_range(4) == 0
                                                 {
                                                     ascension.bag.shatter_glass_pair(spec.kind);
+                                                    ascension.run_glass_shattered += 1;
                                                     sounds.play_glass_shatter();
                                                     let gr = metrics.face_rect(pos.x, pos.y, pos.z);
                                                     Particle::spawn_burst(
@@ -8061,6 +8111,39 @@ async fn main() {
                                                         Color::from_rgba(255, 214, 62, 255),
                                                         1.0,
                                                     );
+                                                }
+                                            }
+                                            // Boss Kuro le Devoreur: destroys a random suit pair every 3 moves (2 in Phase 2)!
+                                            if matches!(ascension.active_boss(), Some(BossKind::DevoreurFamille)) {
+                                                let cadence = if ascension.boss_phase2_triggered { 2 } else { 3 };
+                                                if ascension.round_pairs_played.is_multiple_of(cadence) {
+                                                    if let Some((dev_suit, dev_pos)) = board.devour_random_suit_pair() {
+                                                        ascension.boss_taunt = BossKind::DevoreurFamille.taunt_trigger().to_string();
+                                                        ascension.boss_flash = 1.0;
+                                                        sounds.play_blast();
+                                                        screen_shake = screen_shake.max(7.0);
+                                                        for dp in &dev_pos {
+                                                            let dr = metrics.face_rect(dp.x, dp.y, dp.z);
+                                                            Particle::spawn_burst(
+                                                                &mut particles,
+                                                                dr.x + dr.w * 0.5,
+                                                                dr.y + dr.h * 0.5,
+                                                                18,
+                                                                Color::from_rgba(236, 62, 82, 255),
+                                                                1.15,
+                                                            );
+                                                        }
+                                                        if let Some(dp0) = dev_pos.first() {
+                                                            let dr = metrics.face_rect(dp0.x, dp0.y, dp0.z);
+                                                            floating_texts.push(FloatingText::new(
+                                                                format!("DEVORE ({}) !", dev_suit.label()),
+                                                                dr.x + dr.w * 0.5,
+                                                                dr.y - 12.0,
+                                                                Color::from_rgba(255, 92, 108, 255),
+                                                                22.0,
+                                                            ));
+                                                        }
+                                                    }
                                                 }
                                             }
                                             let before_u = UnlockSnapshot::capture(&meta);
