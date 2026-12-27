@@ -3,5 +3,7 @@
 /.mahjatro_save
 /.mahjatro_run
 mahjatro_sauvegarde.txt
+.env
+.env.local
 .DS_Store
 *.swp

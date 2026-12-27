@@ -257,6 +257,98 @@
       }
     });
 
+    // Online API bridge (optional, never blocks offline play; auth token stays in RAM only).
+    (function initMahjatroApiBridge() {
+      const isLocal =
+        window.location.hostname === "localhost" ||
+        window.location.hostname === "127.0.0.1";
+      let apiBase = isLocal
+        ? "http://127.0.0.1:8081"
+        : "https://mahjatro-api.kermago.fr";
+
+      // In local dev only, allow `?api=http://localhost:PORT` override for branch testing.
+      if (isLocal) {
+        try {
+          const params = new URLSearchParams(window.location.search);
+          const custom = params.get("api");
+          if (custom && /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(custom)) {
+            apiBase = custom;
+          }
+        } catch (_) {}
+      }
+
+      // Keep JWT access token in closure memory only (never in localStorage/sessionStorage).
+      let accessToken = null;
+      let currentUser = null;
+
+      async function exchangeHashCode() {
+        const hash = window.location.hash || "";
+        const m = hash.match(/auth_code=([A-Za-z0-9_-]+)/);
+        if (!m) return;
+        const code = m[1];
+        // Immediately strip one-time auth code from URL bar and history.
+        history.replaceState(null, "", window.location.pathname + window.location.search);
+        try {
+          const res = await fetch(apiBase + "/auth/exchange", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ auth_code: code }),
+          });
+          if (!res.ok) return;
+          const data = await res.json();
+          accessToken = data.access_token || null;
+          currentUser = data.user || null;
+        } catch (_) {
+          // Offline or unreachable backend: stay cleanly in offline mode.
+        }
+      }
+
+      window.__mahjatroApi = {
+        get baseUrl() {
+          return apiBase;
+        },
+        get isLocalDev() {
+          return isLocal;
+        },
+        get user() {
+          return currentUser;
+        },
+        loginUrl(provider) {
+          return apiBase + "/auth/login/" + encodeURIComponent(provider);
+        },
+        async devLogin(displayName) {
+          if (!isLocal) return null;
+          const res = await fetch(apiBase + "/auth/dev-login", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ display_name: displayName || "DevJoueur" }),
+          });
+          if (!res.ok) return null;
+          const data = await res.json();
+          accessToken = data.access_token || null;
+          currentUser = data.user || null;
+          return currentUser;
+        },
+        logout() {
+          accessToken = null;
+          currentUser = null;
+          window.location.reload();
+        },
+        async authFetch(path, options) {
+          const headers = Object.assign(
+            { "Content-Type": "application/json" },
+            (options && options.headers) || {}
+          );
+          if (accessToken) {
+            headers["Authorization"] = "Bearer " + accessToken;
+          }
+          return fetch(apiBase + path, Object.assign({}, options || {}, { headers }));
+        },
+      };
+
+      exchangeHashCode();
+    })();
+
     load("./target/wasm32-unknown-unknown/release/mahjatro.wasm");
 
     function triggerSafeResize() {

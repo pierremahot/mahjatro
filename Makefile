@@ -5,7 +5,7 @@ HOST ?= 127.0.0.1
 WASM_TARGET := wasm32-unknown-unknown
 WASM_OUT := target/$(WASM_TARGET)/release/mahjatro.wasm
 
-.PHONY: help setup setup-zig check lint fmt fmt-check test wasm build dist serve clean
+.PHONY: help setup setup-zig check lint fmt fmt-check test test-all server wasm build dist serve clean
 
 help: ## Affiche la liste des commandes disponibles
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-12s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -28,8 +28,14 @@ fmt: ## Formate le code Rust avec rustfmt
 fmt-check: ## Verifie le formatage Rust sans modifier les fichiers
 	cargo fmt --check
 
-test: ## Execute les tests unitaires
+test: ## Execute les tests unitaires du client
 	cargo test
+
+test-all: ## Execute tous les tests du workspace (client + core + server)
+	cargo test --workspace
+
+server: ## Lance le backend local sur http://127.0.0.1:8081 (lit .env si present)
+	cargo run -p mahjatro-server
 
 wasm: ## Compile le binaire WebAssembly release
 	cargo build --target $(WASM_TARGET) --release
