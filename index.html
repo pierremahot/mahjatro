@@ -66,10 +66,158 @@
     #import-file-input {
       display: none;
     }
+    #online-pill {
+      position: fixed;
+      top: max(12px, env(safe-area-inset-top));
+      right: max(14px, env(safe-area-inset-right));
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 13px;
+      background: rgba(14, 34, 24, 0.92);
+      border: 1.5px solid rgba(230, 192, 84, 0.78);
+      border-radius: 999px;
+      color: #f8f2dc;
+      font-family: system-ui, -apple-system, sans-serif;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.42);
+      z-index: 9990;
+      user-select: none;
+    }
+    #online-pill:hover {
+      background: rgba(24, 58, 40, 0.96);
+      border-color: #ffd966;
+    }
+    #online-pill .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: #889e92;
+      flex-shrink: 0;
+    }
+    #online-pill.connected .dot {
+      background: #4ce08a;
+      box-shadow: 0 0 8px rgba(76, 224, 138, 0.8);
+    }
+    #online-pill.ready .dot {
+      background: #f0c954;
+    }
+    #online-modal-backdrop {
+      position: fixed;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      background: rgba(5, 14, 10, 0.72);
+      z-index: 9995;
+      padding: 16px;
+      font-family: system-ui, -apple-system, sans-serif;
+      color: #f5f0dc;
+    }
+    #online-modal {
+      width: 100%;
+      max-width: 440px;
+      max-height: 88dvh;
+      overflow-y: auto;
+      background: #133224;
+      border: 2px solid #e6c054;
+      border-radius: 12px;
+      padding: 18px 20px;
+      box-shadow: 0 18px 42px rgba(0, 0, 0, 0.6);
+      box-sizing: border-box;
+    }
+    #online-modal h2 {
+      margin: 0 0 6px 0;
+      font-size: 20px;
+      color: #ffdc73;
+    }
+    #online-modal .sub {
+      margin: 0 0 14px 0;
+      font-size: 13px;
+      color: #c8dfd0;
+      line-height: 1.4;
+    }
+    #online-modal .section {
+      background: rgba(9, 24, 17, 0.65);
+      border: 1px solid rgba(154, 206, 172, 0.25);
+      border-radius: 8px;
+      padding: 12px;
+      margin-bottom: 12px;
+    }
+    #online-modal .btn-col {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    #online-modal .btn-row {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    #online-modal button {
+      border: 1px solid rgba(240, 207, 108, 0.7);
+      border-radius: 7px;
+      padding: 9px 13px;
+      font-size: 14px;
+      font-weight: 600;
+      color: #fff;
+      background: #236843;
+      cursor: pointer;
+    }
+    #online-modal button:hover {
+      filter: brightness(1.12);
+    }
+    #online-modal button.google { background: #2c67c9; }
+    #online-modal button.github { background: #2b3137; }
+    #online-modal button.discord { background: #5865f2; }
+    #online-modal button.dev { background: #8a6424; }
+    #online-modal button.danger { background: #943232; border-color: #e08a8a; }
+    #online-modal button.secondary { background: #1e4234; border-color: rgba(164, 206, 178, 0.45); }
+    #online-modal input[type="text"] {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 8px 10px;
+      border-radius: 6px;
+      border: 1px solid rgba(230, 192, 84, 0.55);
+      background: #0d241a;
+      color: #fff;
+      font-size: 14px;
+      margin-bottom: 8px;
+    }
+    #online-modal label.toggle {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 14px;
+      cursor: pointer;
+      margin: 6px 0 10px 0;
+    }
+    #online-modal .status-msg {
+      font-size: 13px;
+      color: #9be8b8;
+      min-height: 18px;
+      margin-top: 6px;
+    }
+    #online-modal .lb-row {
+      display: flex;
+      justify-content: space-between;
+      font-size: 13px;
+      padding: 5px 0;
+      border-bottom: 1px solid rgba(154, 206, 172, 0.16);
+    }
   </style>
 </head>
 <body>
   <canvas id="glcanvas" tabindex="1"></canvas>
+  <button id="online-pill" type="button" title="Compte en ligne optionnel & Classements">
+    <span class="dot"></span>
+    <span id="online-pill-label">Mode Hors-Ligne</span>
+  </button>
+  <div id="online-modal-backdrop" role="dialog" aria-modal="true" aria-label="Compte Mahjatro En Ligne">
+    <div id="online-modal"></div>
+  </div>
   <input id="import-file-input" type="file" accept=".txt,.mahjatro,.save,text/plain" />
   <div id="update-banner">
     <span>Nouvelle version disponible !</span>
@@ -280,11 +428,285 @@
       // Keep JWT access token in closure memory only (never in localStorage/sessionStorage).
       let accessToken = null;
       let currentUser = null;
+      let availableProviders = [];
+      let serverReachable = false;
+      let statusMessage = "";
+
+      const pill = document.getElementById("online-pill");
+      const pillLabel = document.getElementById("online-pill-label");
+      const backdrop = document.getElementById("online-modal-backdrop");
+      const modalEl = document.getElementById("online-modal");
+
+      function updatePill() {
+        pill.classList.remove("connected", "ready");
+        if (currentUser) {
+          pill.classList.add("connected");
+          pillLabel.textContent = currentUser.display_name + " (En ligne)";
+        } else if (serverReachable) {
+          pill.classList.add("ready");
+          pillLabel.textContent = "Connexion / En ligne";
+        } else {
+          pillLabel.textContent = "Mode Hors-Ligne";
+        }
+      }
+
+      function el(tag, className, text) {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (text !== undefined && text !== null) node.textContent = String(text);
+        return node;
+      }
+
+      async function fetchProviders() {
+        try {
+          const res = await fetch(apiBase + "/auth/providers");
+          if (!res.ok) throw new Error("unreachable");
+          const data = await res.json();
+          availableProviders = Array.isArray(data.providers) ? data.providers : [];
+          serverReachable = true;
+        } catch (_) {
+          availableProviders = [];
+          serverReachable = false;
+        }
+        updatePill();
+      }
+
+      async function renderModal() {
+        modalEl.replaceChildren();
+        modalEl.appendChild(el("h2", null, currentUser ? "Compte Mahjatro" : "Mode En Ligne (Optionnel)"));
+        modalEl.appendChild(
+          el(
+            "p",
+            "sub",
+            currentUser
+              ? "Connecte via " + currentUser.provider + " sur " + apiBase
+              : "Le jeu reste 100 % jouable hors ligne. Connectez-vous pour les Classements, Defis et Cloud Save."
+          )
+        );
+
+        if (!currentUser) {
+          const sec = el("div", "section");
+          const col = el("div", "btn-col");
+          if (!serverReachable) {
+            col.appendChild(
+              el(
+                "p",
+                "sub",
+                "Serveur indisponible (" + apiBase + "). Lancez `make server` en local ou jouez hors ligne."
+              )
+            );
+            const retryBtn = el("button", "secondary", "Reessayer la connexion");
+            retryBtn.type = "button";
+            retryBtn.addEventListener("click", async () => {
+              await fetchProviders();
+              renderModal();
+            });
+            col.appendChild(retryBtn);
+          } else if (availableProviders.length === 0) {
+            col.appendChild(
+              el(
+                "p",
+                "sub",
+                "Aucun provider SSO configure dans .env (GOOGLE/GITHUB/DISCORD ou DEV_AUTH_ENABLED=true)."
+              )
+            );
+          } else {
+            const labels = {
+              google: "Continuer avec Google",
+              github: "Continuer avec GitHub",
+              discord: "Continuer avec Discord",
+              dev: "Connexion Dev (Localhost)",
+            };
+            for (const p of availableProviders) {
+              const btn = el("button", p, labels[p] || ("Connexion " + p));
+              btn.type = "button";
+              btn.addEventListener("click", async () => {
+                if (p === "dev") {
+                  const u = await window.__mahjatroApi.devLogin("DevJoueur");
+                  statusMessage = u ? "Connecte en mode Dev local !" : "Echec du login Dev.";
+                  updatePill();
+                  renderModal();
+                } else {
+                  window.location.href = window.__mahjatroApi.loginUrl(p);
+                }
+              });
+              col.appendChild(btn);
+            }
+          }
+          sec.appendChild(col);
+          modalEl.appendChild(sec);
+        } else {
+          // Profile & privacy settings
+          const profSec = el("div", "section");
+          profSec.appendChild(el("p", "sub", "Pseudo public (classements) :"));
+          const nameInput = document.createElement("input");
+          nameInput.type = "text";
+          nameInput.maxLength = 24;
+          nameInput.value = currentUser.display_name || "";
+          profSec.appendChild(nameInput);
+
+          const shareLabel = el("label", "toggle");
+          const shareBox = document.createElement("input");
+          shareBox.type = "checkbox";
+          shareBox.checked = !!currentUser.share_scores;
+          shareLabel.appendChild(shareBox);
+          shareLabel.appendChild(el("span", null, "Partager mes scores dans les classements"));
+          profSec.appendChild(shareLabel);
+
+          const saveProfBtn = el("button", null, "Enregistrer le profil");
+          saveProfBtn.type = "button";
+          saveProfBtn.addEventListener("click", async () => {
+            const res = await window.__mahjatroApi.authFetch("/api/me/settings", {
+              method: "POST",
+              body: JSON.stringify({
+                display_name: nameInput.value,
+                share_scores: shareBox.checked,
+              }),
+            });
+            if (res.ok) {
+              currentUser = await res.json();
+              statusMessage = "Profil mis a jour !";
+              updatePill();
+            } else {
+              statusMessage = "Pseudo invalide (2-24 caracteres simples).";
+            }
+            renderModal();
+          });
+          profSec.appendChild(saveProfBtn);
+          modalEl.appendChild(profSec);
+
+          // Cloud Save sync section
+          const cloudSec = el("div", "section");
+          cloudSec.appendChild(el("p", "sub", "Sauvegarde Cloud (progression Codex & records) :"));
+          const cloudRow = el("div", "btn-row");
+          const pushBtn = el("button", null, "Envoyer vers le Cloud");
+          pushBtn.type = "button";
+          pushBtn.addEventListener("click", async () => {
+            const metaPayload = localStorage.getItem("mahjatro_save_v1") || "";
+            const runPayload = localStorage.getItem("mahjatro_run_v1");
+            const res = await window.__mahjatroApi.authFetch("/api/cloud-save", {
+              method: "POST",
+              body: JSON.stringify({
+                meta_payload: metaPayload,
+                active_run_payload: runPayload || null,
+              }),
+            });
+            if (res.ok) {
+              const rec = await res.json();
+              statusMessage = "Sauvegarde Cloud envoyee (rev. " + rec.revision + ") !";
+            } else {
+              statusMessage = "Echec de l'envoi Cloud.";
+            }
+            renderModal();
+          });
+          const pullBtn = el("button", "secondary", "Restaurer du Cloud");
+          pullBtn.type = "button";
+          pullBtn.addEventListener("click", async () => {
+            const res = await window.__mahjatroApi.authFetch("/api/cloud-save");
+            if (!res.ok) {
+              statusMessage = "Impossible de lire la sauvegarde Cloud.";
+              renderModal();
+              return;
+            }
+            const rec = await res.json();
+            if (!rec || !rec.meta_payload) {
+              statusMessage = "Aucune sauvegarde Cloud trouvee.";
+              renderModal();
+              return;
+            }
+            localStorage.setItem("mahjatro_save_v1", rec.meta_payload);
+            if (rec.active_run_payload) {
+              localStorage.setItem("mahjatro_run_v1", rec.active_run_payload);
+            }
+            window.location.reload();
+          });
+          cloudRow.appendChild(pushBtn);
+          cloudRow.appendChild(pullBtn);
+          cloudSec.appendChild(cloudRow);
+          modalEl.appendChild(cloudSec);
+        }
+
+        // Public Leaderboard preview
+        if (serverReachable) {
+          const lbSec = el("div", "section");
+          lbSec.appendChild(el("p", "sub", "Classement Communautaire (Top 10) :"));
+          const lbList = el("div");
+          lbSec.appendChild(lbList);
+          modalEl.appendChild(lbSec);
+          try {
+            const res = await fetch(apiBase + "/api/leaderboard");
+            if (res.ok) {
+              const rows = await res.json();
+              if (!rows.length) {
+                lbList.appendChild(el("div", "sub", "Aucun score publie pour le moment."));
+              } else {
+                rows.slice(0, 10).forEach((r, idx) => {
+                  const row = el("div", "lb-row");
+                  row.appendChild(el("span", null, "#" + (idx + 1) + " " + r.display_name));
+                  row.appendChild(
+                    el(
+                      "span",
+                      null,
+                      r.official_score + " pts (" + (r.official_time_ms / 1000).toFixed(1) + "s)"
+                    )
+                  );
+                  lbList.appendChild(row);
+                });
+              }
+            }
+          } catch (_) {}
+        }
+
+        if (statusMessage) {
+          modalEl.appendChild(el("div", "status-msg", statusMessage));
+        }
+
+        const foot = el("div", "btn-row");
+        if (currentUser) {
+          const outBtn = el("button", "danger", "Se deconnecter");
+          outBtn.type = "button";
+          outBtn.addEventListener("click", () => window.__mahjatroApi.logout());
+          foot.appendChild(outBtn);
+        }
+        const closeBtn = el("button", "secondary", "Fermer");
+        closeBtn.type = "button";
+        closeBtn.addEventListener("click", () => {
+          backdrop.style.display = "none";
+        });
+        foot.appendChild(closeBtn);
+        modalEl.appendChild(foot);
+      }
+
+      pill.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        statusMessage = "";
+        backdrop.style.display = "flex";
+        await fetchProviders();
+        renderModal();
+      });
+      backdrop.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (ev.target === backdrop) {
+          backdrop.style.display = "none";
+        }
+      });
 
       async function exchangeHashCode() {
         const hash = window.location.hash || "";
+        const errMatch = hash.match(/auth_error=([A-Za-z0-9_-]+)/);
+        if (errMatch) {
+          history.replaceState(null, "", window.location.pathname + window.location.search);
+          statusMessage = "Connexion annulee ou refusee (" + errMatch[1] + ").";
+          await fetchProviders();
+          backdrop.style.display = "flex";
+          renderModal();
+          return;
+        }
         const m = hash.match(/auth_code=([A-Za-z0-9_-]+)/);
-        if (!m) return;
+        if (!m) {
+          await fetchProviders();
+          return;
+        }
         const code = m[1];
         // Immediately strip one-time auth code from URL bar and history.
         history.replaceState(null, "", window.location.pathname + window.location.search);
@@ -294,13 +716,21 @@
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ auth_code: code }),
           });
-          if (!res.ok) return;
-          const data = await res.json();
-          accessToken = data.access_token || null;
-          currentUser = data.user || null;
+          if (res.ok) {
+            const data = await res.json();
+            accessToken = data.access_token || null;
+            currentUser = data.user || null;
+            serverReachable = true;
+            statusMessage = "Connexion reussie !";
+            updatePill();
+            backdrop.style.display = "flex";
+            renderModal();
+            return;
+          }
         } catch (_) {
           // Offline or unreachable backend: stay cleanly in offline mode.
         }
+        await fetchProviders();
       }
 
       window.__mahjatroApi = {
