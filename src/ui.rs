@@ -1431,10 +1431,24 @@ pub enum TalismanKind {
     CiseauxMoine,
     ChaudronAlchimique,
     ElanSequence,
+    CoffreElargi,
+    PatienceOr,
+    EchoTampon,
+    TransmutationReserve,
 }
 
 impl TalismanKind {
-    pub fn all() -> [TalismanKind; 38] {
+    pub fn is_reserve_exclusive(self) -> bool {
+        matches!(
+            self,
+            TalismanKind::CoffreElargi
+                | TalismanKind::PatienceOr
+                | TalismanKind::EchoTampon
+                | TalismanKind::TransmutationReserve
+        )
+    }
+
+    pub fn all() -> [TalismanKind; 42] {
         [
             TalismanKind::JadePur,
             TalismanKind::FlammeRouge,
@@ -1474,6 +1488,10 @@ impl TalismanKind {
             TalismanKind::CiseauxMoine,
             TalismanKind::ChaudronAlchimique,
             TalismanKind::ElanSequence,
+            TalismanKind::CoffreElargi,
+            TalismanKind::PatienceOr,
+            TalismanKind::EchoTampon,
+            TalismanKind::TransmutationReserve,
         ]
     }
 
@@ -1517,6 +1535,10 @@ impl TalismanKind {
             TalismanKind::CiseauxMoine => 35,
             TalismanKind::ChaudronAlchimique => 36,
             TalismanKind::ElanSequence => 37,
+            TalismanKind::CoffreElargi => 38,
+            TalismanKind::PatienceOr => 39,
+            TalismanKind::EchoTampon => 40,
+            TalismanKind::TransmutationReserve => 41,
         }
     }
 
@@ -1565,6 +1587,10 @@ impl TalismanKind {
             TalismanKind::CiseauxMoine => ["", "+2M/P", "+3M/P", "+5M/P"][lv].to_string(),
             TalismanKind::ChaudronAlchimique => ["", "+8B/S", "+14B/S", "+22B/S"][lv].to_string(),
             TalismanKind::ElanSequence => ["", "+0.3xQ", "+0.5xQ", "+0.8xQ"][lv].to_string(),
+            TalismanKind::CoffreElargi => ["", "+1R+15", "+2R+25", "+2R+40"][lv].to_string(),
+            TalismanKind::PatienceOr => ["", "+2M/R", "+4M/R", "+6M/R"][lv].to_string(),
+            TalismanKind::EchoTampon => ["", "x1.5R", "x2.0R", "x2.5R"][lv].to_string(),
+            TalismanKind::TransmutationReserve => ["", "35%Or", "55%Or", "80%Or"][lv].to_string(),
         }
     }
 
@@ -1608,6 +1634,10 @@ impl TalismanKind {
             TalismanKind::CiseauxMoine => "Ciseaux du Moine",
             TalismanKind::ChaudronAlchimique => "Chaudron Alchimique",
             TalismanKind::ElanSequence => "Elan de Sequence",
+            TalismanKind::CoffreElargi => "Coffre Elargi",
+            TalismanKind::PatienceOr => "Patience d'Or",
+            TalismanKind::EchoTampon => "Echo du Tampon",
+            TalismanKind::TransmutationReserve => "Alchimie Tampon",
         }
     }
 
@@ -1619,7 +1649,8 @@ impl TalismanKind {
             | TalismanKind::BourseJade
             | TalismanKind::LotusPair
             | TalismanKind::PicDuNuage
-            | TalismanKind::SagesseImpaire => CardRarity::Commun,
+            | TalismanKind::SagesseImpaire
+            | TalismanKind::CoffreElargi => CardRarity::Commun,
             TalismanKind::BoussoleOr
             | TalismanKind::CouronneSolaire
             | TalismanKind::SceauCombo
@@ -1631,7 +1662,8 @@ impl TalismanKind {
             | TalismanKind::EncreEternelle
             | TalismanKind::EclatDeCristal
             | TalismanKind::EclatBrise
-            | TalismanKind::CiseauxMoine => CardRarity::Rare,
+            | TalismanKind::CiseauxMoine
+            | TalismanKind::PatienceOr => CardRarity::Rare,
             TalismanKind::SablierZen
             | TalismanKind::MasqueBouffon
             | TalismanKind::LingotImperial
@@ -1642,7 +1674,8 @@ impl TalismanKind {
             | TalismanKind::VideZen
             | TalismanKind::HarmonieElements
             | TalismanKind::HorlogeCeleste
-            | TalismanKind::ChaudronAlchimique => CardRarity::Epique,
+            | TalismanKind::ChaudronAlchimique
+            | TalismanKind::EchoTampon => CardRarity::Epique,
             TalismanKind::DragonEmpereur
             | TalismanKind::TroneDragon
             | TalismanKind::CouronneChaos
@@ -1650,7 +1683,8 @@ impl TalismanKind {
             | TalismanKind::CoeurDeJade
             | TalismanKind::CopisteImperial
             | TalismanKind::MiroirImperial
-            | TalismanKind::ElanSequence => CardRarity::Legendaire,
+            | TalismanKind::ElanSequence
+            | TalismanKind::TransmutationReserve => CardRarity::Legendaire,
         }
     }
 
@@ -1679,7 +1713,10 @@ impl TalismanKind {
             | TalismanKind::FourneauOr
             | TalismanKind::EclatBrise
             | TalismanKind::CiseauxMoine
-            | TalismanKind::ChaudronAlchimique => TalismanCategory::Economie,
+            | TalismanKind::ChaudronAlchimique
+            | TalismanKind::CoffreElargi
+            | TalismanKind::PatienceOr
+            | TalismanKind::EchoTampon => TalismanCategory::Economie,
             TalismanKind::SablierZen | TalismanKind::EclairJade | TalismanKind::HorlogeCeleste => {
                 TalismanCategory::Vitesse
             }
@@ -1692,7 +1729,8 @@ impl TalismanKind {
             | TalismanKind::CoeurDeJade
             | TalismanKind::CopisteImperial
             | TalismanKind::MiroirImperial
-            | TalismanKind::ElanSequence => TalismanCategory::Legendaire,
+            | TalismanKind::ElanSequence
+            | TalismanKind::TransmutationReserve => TalismanCategory::Legendaire,
         }
     }
 
@@ -1877,6 +1915,18 @@ impl TalismanKind {
             (TalismanKind::ElanSequence, 1) => "+0.3 xMult par Sequence Imperiale reussie (run)",
             (TalismanKind::ElanSequence, 2) => "+0.5 xMult par Sequence Imperiale reussie (run)",
             (TalismanKind::ElanSequence, _) => "+0.8 xMult par Sequence Imperiale reussie (run)",
+            (TalismanKind::CoffreElargi, 1) => "[Reserve] +1 slot Reserve (5) & +15 Base",
+            (TalismanKind::CoffreElargi, 2) => "[Reserve] +2 slots Reserve (6) & +25 Base",
+            (TalismanKind::CoffreElargi, _) => "[Reserve] +2 slots Reserve (6) & +40 Base",
+            (TalismanKind::PatienceOr, 1) => "[Reserve] +2 Mult par tuile en Reserve",
+            (TalismanKind::PatienceOr, 2) => "[Reserve] +4 Mult par tuile en Reserve",
+            (TalismanKind::PatienceOr, _) => "[Reserve] +6 Mult par tuile en Reserve",
+            (TalismanKind::EchoTampon, 1) => "[Reserve] x1.5 Mult sur paire depuis la Reserve",
+            (TalismanKind::EchoTampon, 2) => "[Reserve] x2.0 Mult sur paire depuis la Reserve",
+            (TalismanKind::EchoTampon, _) => "[Reserve] x2.5 Mult sur paire depuis la Reserve",
+            (TalismanKind::TransmutationReserve, 1) => "[Reserve] 35% de dorer/verrer une tuile deposee",
+            (TalismanKind::TransmutationReserve, 2) => "[Reserve] 55% de dorer/verrer une tuile deposee",
+            (TalismanKind::TransmutationReserve, _) => "[Reserve] 80% de dorer/verrer une tuile deposee",
         }
         .to_string()
     }
@@ -1921,6 +1971,10 @@ impl TalismanKind {
             TalismanKind::CiseauxMoine => "+2 Mult / chiffre purge",
             TalismanKind::ChaudronAlchimique => "+8 Base / tuile speciale",
             TalismanKind::ElanSequence => "+0.3 xMult / Sequence",
+            TalismanKind::CoffreElargi => "[Reserve] +1 slot Reserve & +15 Base",
+            TalismanKind::PatienceOr => "[Reserve] +2 Mult / tuile en Reserve",
+            TalismanKind::EchoTampon => "[Reserve] x1.5 Mult sur paire Reserve",
+            TalismanKind::TransmutationReserve => "[Reserve] 35% Or/Verre au depot",
         }
     }
 
@@ -1964,6 +2018,10 @@ impl TalismanKind {
             TalismanKind::CiseauxMoine => "Niv.1: +2M  |  Niv.2: +3M  |  Niv.3: +5M / chiffre purge",
             TalismanKind::ChaudronAlchimique => "Niv.1: +8B  |  Niv.2: +14B  |  Niv.3: +22B / tuile speciale",
             TalismanKind::ElanSequence => "Niv.1: +0.3x  |  Niv.2: +0.5x  |  Niv.3: +0.8x / Sequence",
+            TalismanKind::CoffreElargi => "Niv.1: 5 slots +15B  |  Niv.2: 6 slots +25B  |  Niv.3: 6 slots +40B",
+            TalismanKind::PatienceOr => "Niv.1: +2M  |  Niv.2: +4M  |  Niv.3: +6M / tuile en Reserve",
+            TalismanKind::EchoTampon => "Niv.1: x1.5  |  Niv.2: x2.0  |  Niv.3: x2.5 sur paire Reserve",
+            TalismanKind::TransmutationReserve => "Niv.1: 35%  |  Niv.2: 55%  |  Niv.3: 80% Or ou Verre au depot",
         }
     }
 
@@ -2007,6 +2065,10 @@ impl TalismanKind {
             TalismanKind::CiseauxMoine => "Purgez des chiffres dans l'Atelier du Sac pour faire exploser votre Mult.",
             TalismanKind::ChaudronAlchimique => "Cumulez Or, Jade, Verre, Bombe et Prisme dans votre Sac pour un Base massif.",
             TalismanKind::ElanSequence => "Completez des Sequences Imperiales en haut du plateau pour scaler en xMult !",
+            TalismanKind::CoffreElargi => "Exclusif au Set La Reserve : agrandit votre tampon jusqu'a 6 tuiles.",
+            TalismanKind::PatienceOr => "Exclusif au Set La Reserve : gardez des tuiles en tampon pour gonfler le Mult !",
+            TalismanKind::EchoTampon => "Exclusif au Set La Reserve : faites vos paires via la Reserve pour multiplier !",
+            TalismanKind::TransmutationReserve => "Exclusif au Set La Reserve : transforme les tuiles deposees en Or ou Verre !",
         }
     }
 
@@ -2050,6 +2112,10 @@ impl TalismanKind {
             TalismanKind::CiseauxMoine => Color::from_rgba(232, 168, 92, 255),
             TalismanKind::ChaudronAlchimique => Color::from_rgba(186, 124, 248, 255),
             TalismanKind::ElanSequence => Color::from_rgba(255, 214, 78, 255),
+            TalismanKind::CoffreElargi => Color::from_rgba(116, 214, 178, 255),
+            TalismanKind::PatienceOr => Color::from_rgba(248, 206, 78, 255),
+            TalismanKind::EchoTampon => Color::from_rgba(182, 134, 255, 255),
+            TalismanKind::TransmutationReserve => Color::from_rgba(118, 232, 255, 255),
         }
     }
 }

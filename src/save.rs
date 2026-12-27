@@ -60,6 +60,10 @@ fn talisman_key(t: TalismanKind) -> &'static str {
         TalismanKind::CiseauxMoine => "CiseauxMoine",
         TalismanKind::ChaudronAlchimique => "ChaudronAlchimique",
         TalismanKind::ElanSequence => "ElanSequence",
+        TalismanKind::CoffreElargi => "CoffreElargi",
+        TalismanKind::PatienceOr => "PatienceOr",
+        TalismanKind::EchoTampon => "EchoTampon",
+        TalismanKind::TransmutationReserve => "TransmutationReserve",
     }
 }
 
@@ -1023,6 +1027,7 @@ pub struct SavedAscensionRun {
     pub level_won: bool,
     pub rollback_used_in_act: bool,
     pub vouchers: Vec<RunVoucher>,
+    pub stash: Vec<TileSpec>,
     pub board_tiles: Vec<BoardTile>,
     pub architect_slots: [Option<TileSpec>; ARCHITECT_COLS * ARCHITECT_ROWS],
     pub architect_draw_pile: Vec<TileSpec>,
@@ -1305,6 +1310,12 @@ pub fn serialize_run(run: &SavedAscensionRun) -> String {
         .map(|v| v.key())
         .collect::<Vec<_>>()
         .join(",");
+    let stash_s = run
+        .stash
+        .iter()
+        .map(|&s| encode_tile_spec(s))
+        .collect::<Vec<_>>()
+        .join(",");
     let shop_items = run
         .shop_items
         .iter()
@@ -1393,6 +1404,7 @@ pub fn serialize_run(run: &SavedAscensionRun) -> String {
          level_won={}\n\
          rollback_used_in_act={}\n\
          vouchers={vouchers_s}\n\
+         stash={stash_s}\n\
          board_tiles={board_tiles}\n\
          architect_slots={arch_slots}\n\
          architect_draw_pile={arch_draw}\n\
@@ -1481,6 +1493,7 @@ pub fn deserialize_run(raw: &str) -> Option<SavedAscensionRun> {
     let mut boss_phase2_triggered = false;
     let mut rollback_used_in_act = false;
     let mut vouchers: Vec<RunVoucher> = Vec::new();
+    let mut stash: Vec<TileSpec> = Vec::new();
     let mut shop_items = Vec::new();
     let mut reroll_cost = 2i32;
     let mut level_won = false;
@@ -1689,6 +1702,15 @@ pub fn deserialize_run(raw: &str) -> Option<SavedAscensionRun> {
                     }
                 }
             }
+            "stash" => {
+                if !val.is_empty() {
+                    for part in val.split(',') {
+                        if let Some(sp) = decode_tile_spec(part) {
+                            stash.push(sp);
+                        }
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -1751,6 +1773,7 @@ pub fn deserialize_run(raw: &str) -> Option<SavedAscensionRun> {
         level_won,
         rollback_used_in_act,
         vouchers,
+        stash,
         board_tiles,
         architect_slots,
         architect_draw_pile,
@@ -2062,6 +2085,7 @@ seen_spells=EclipseRouge,SortInconnu
             level_won: false,
             rollback_used_in_act: false,
             vouchers: vec![RunVoucher::EtalageRoyal],
+            stash: Vec::new(),
             board_tiles: tiles,
             architect_slots: [None; ARCHITECT_COLS * ARCHITECT_ROWS],
             architect_draw_pile: Vec::new(),

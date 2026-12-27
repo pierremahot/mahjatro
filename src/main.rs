@@ -130,6 +130,8 @@ struct AscensionRun {
     spells: Vec<SpellKind>,
     spell_pops: [f32; 3],
     vouchers: Vec<RunVoucher>,
+    stash: Vec<board::TileSpec>,
+    last_move_from_stash: bool,
     eclipse_next_move: bool,
     align_zen_moves: u8,
     boss_neutralized: bool,
@@ -197,6 +199,7 @@ impl AscensionRun {
                 spells.push(SpellKind::TempoInfini);
                 5
             }
+            AscensionStarter::Reserve => 6,
         };
         let mut run = Self {
             starter,
@@ -240,6 +243,8 @@ impl AscensionRun {
             spells,
             spell_pops: [0.0; 3],
             vouchers: Vec::new(),
+            stash: Vec::new(),
+            last_move_from_stash: false,
             eclipse_next_move: false,
             align_zen_moves: 0,
             boss_neutralized: false,
@@ -461,6 +466,8 @@ impl AscensionRun {
         self.run_lost = false;
         self.loss_reason.clear();
         self.active_sequence = Self::roll_sequence(rng, self.act);
+        self.stash.clear();
+        self.last_move_from_stash = false;
         self.reroll_cost = self.base_reroll_cost();
         self.refresh_shop_items(rng, meta);
         self.record_shop_discoveries(meta);
@@ -485,6 +492,64 @@ impl AscensionRun {
         } else {
             2
         }
+    }
+
+    fn max_stash_slots(&self) -> usize {
+        if self.starter != AscensionStarter::Reserve {
+            return 0;
+        }
+        let extra = self
+            .talismans
+            .iter()
+            .filter(|&&(k, _)| k == TalismanKind::CoffreElargi)
+            .map(|&(_, lv)| if lv >= 2 { 2 } else { 1 })
+            .sum::<usize>();
+        (4 + extra).min(6)
+    }
+
+    /// Deposits a tile into the Reserve Stash (applying `TransmutationReserve` if owned).
+    /// If it matches an existing tile in the Stash, removes the partner and returns `Some((a, b))`.
+    fn deposit_into_stash(
+        &mut self,
+        mut spec: board::TileSpec,
+        rng: &mut Rng,
+    ) -> Option<(board::TileSpec, board::TileSpec)> {
+        if spec.material == TileMaterial::Normal {
+            if let Some(lv) = self
+                .talismans
+                .iter()
+                .find(|&&(k, _)| k == TalismanKind::TransmutationReserve)
+                .map(|&(_, lv)| lv)
+            {
+                let pct = match lv {
+                    1 => 35,
+                    2 => 55,
+                    _ => 80,
+                };
+                if rng.gen_range(100) < pct {
+                    spec.material = if rng.gen_range(2) == 0 {
+                        TileMaterial::Gold
+                    } else {
+                        TileMaterial::Glass
+                    };
+                }
+            }
+        }
+        let mirror_on = self.mirror_active();
+        let vortex_on = self.vortex_active();
+        let jokers_disabled = self.jokers_disabled();
+        if let Some(pos) = self
+            .stash
+            .iter()
+            .position(|other| spec.matches_ext(other, mirror_on, vortex_on, jokers_disabled))
+        {
+            let partner = self.stash.remove(pos);
+            return Some((partner, spec));
+        }
+        if self.stash.len() < self.max_stash_slots() {
+            self.stash.push(spec);
+        }
+        None
     }
 
     fn sell_bonus(&self) -> i32 {
@@ -1059,6 +1124,27 @@ impl AscensionRun {
                     return Some((format!("x{factor:.1} M"), col_xmult, true));
                 }
             }
+            TalismanKind::CoffreElargi => {
+                let add = [0i64, 15, 25, 40][lv_u];
+                *base += add;
+                return Some((format!("+{add} B"), col_base, false));
+            }
+            TalismanKind::PatienceOr => {
+                if !self.stash.is_empty() {
+                    let per = [0i64, 2, 4, 6][lv_u];
+                    let add = per * self.stash.len() as i64;
+                    *mult += add;
+                    return Some((format!("+{add} M"), col_mult, false));
+                }
+            }
+            TalismanKind::EchoTampon => {
+                if self.last_move_from_stash {
+                    let factor = [1.0f64, 1.5, 2.0, 2.5][lv_u];
+                    *mult = ((*mult as f64) * factor).round() as i64;
+                    return Some((format!("x{factor:.1} R!"), col_xmult, true));
+                }
+            }
+            TalismanKind::TransmutationReserve => {}
             TalismanKind::SceauCombo | TalismanKind::CopisteImperial => {}
         }
         None
@@ -1911,7 +1997,11 @@ impl AscensionRun {
 
         let available_talismans: Vec<TalismanKind> = TalismanKind::all()
             .into_iter()
-            .filter(|t| t.is_unlocked(meta) && !self.has_talisman(*t))
+            .filter(|t| {
+                t.is_unlocked(meta)
+                    && !self.has_talisman(*t)
+                    && (!t.is_reserve_exclusive() || self.starter == AscensionStarter::Reserve)
+            })
             .collect();
         let upgradable_talismans: Vec<(TalismanKind, u8)> = self
             .talismans
@@ -2349,6 +2439,8 @@ impl AscensionRun {
         self.run_lost = false;
         self.loss_reason.clear();
         self.active_sequence = Self::roll_sequence(rng, self.act);
+        self.stash.clear();
+        self.last_move_from_stash = false;
         self.pending_replace_shop_idx = None;
         self.skip_reward_seed = rng.next_u64();
         self.reroll_cost = self.base_reroll_cost();
@@ -2477,6 +2569,7 @@ fn build_saved_run(
         level_won: ascension.level_won,
         rollback_used_in_act: ascension.rollback_used_in_act,
         vouchers: ascension.vouchers.clone(),
+        stash: ascension.stash.clone(),
         board_tiles: if ascension.starter == AscensionStarter::Architecte {
             Vec::new()
         } else {
@@ -2550,6 +2643,8 @@ fn restore_saved_run(
         spells: saved.spells,
         spell_pops: [0.0; 3],
         vouchers: saved.vouchers,
+        stash: saved.stash,
+        last_move_from_stash: false,
         eclipse_next_move: saved.eclipse_next_move,
         align_zen_moves: saved.align_zen_moves,
         boss_neutralized: saved.boss_neutralized,
@@ -4435,7 +4530,7 @@ impl LayoutProfile {
     }
 }
 
-const APP_VERSION: &str = "v25";
+const APP_VERSION: &str = "v26";
 
 /// Draws a subtle version watermark along the bottom edge of every screen.
 fn draw_version_watermark(sw: f32, sh: f32, state: GameState, layout: LayoutProfile) {
@@ -5794,8 +5889,8 @@ async fn main() {
                 }
 
                 let starters = AscensionStarter::all();
-                let cols = if portrait_as { 2usize } else { 3usize };
-                let rows = 6 / cols;
+                let cols = if portrait_as { 2usize } else { 4usize };
+                let rows = starters.len().div_ceil(cols);
                 let margin_x = if compact_as { 14.0 } else { 48.0 };
                 let gap_x = if compact_as { 10.0 } else { 18.0 };
                 let gap_y = if compact_as { 8.0 } else { 16.0 };
@@ -6069,6 +6164,7 @@ async fn main() {
                             AscensionStarter::SablierVent => Color::from_rgba(48, 186, 206, 255),
                             AscensionStarter::TrioOr => Color::from_rgba(218, 72, 92, 255),
                             AscensionStarter::Arcaniste => Color::from_rgba(128, 136, 252, 255),
+                            AscensionStarter::Reserve => Color::from_rgba(68, 214, 174, 255),
                         }
                     };
                     draw_rectangle(rect.x, rect.y, rect.w, if tight_s { 6.0 } else { 10.0 }, accent);
@@ -8328,6 +8424,187 @@ async fn main() {
                         }
                     }
 
+                    // Interactive Reserve Stash Bar (Set La Reserve: 4..=6 tile buffer)
+                    if ascension.starter == AscensionStarter::Reserve
+                        && !ascension.level_won
+                        && !ascension.pending_win_celebration
+                        && !ascension.run_lost
+                    {
+                        let cap = ascension.max_stash_slots();
+                        let st_tw = if compact_asc || portrait_asc { 38.0 } else { 48.0 };
+                        let st_th = st_tw * 1.24;
+                        let st_gap = 6.0;
+                        let pad = 10.0;
+                        let panel_w = cap as f32 * st_tw + (cap.saturating_sub(1)) as f32 * st_gap + pad * 2.0;
+                        let panel_h = st_th + 26.0;
+                        let panel_x = boss_left_margin
+                            + ((sw - boss_left_margin - spell_right_margin - panel_w) * 0.5).max(8.0);
+                        let panel_y = sh - bottom_h - panel_h - 6.0;
+                        draw_rectangle(panel_x, panel_y, panel_w, panel_h, Color::from_rgba(14, 34, 28, 236));
+                        draw_rectangle_lines(
+                            panel_x,
+                            panel_y,
+                            panel_w,
+                            panel_h,
+                            2.0,
+                            if selected.is_some() {
+                                Color::from_rgba(92, 238, 198, 245)
+                            } else {
+                                Color::from_rgba(176, 194, 168, 180)
+                            },
+                        );
+                        let st_lbl = if selected.is_some() && ascension.stash.len() < cap {
+                            format!("RESERVE ({}/{}) - Cliquez un slot pour deposer/apparier", ascension.stash.len(), cap)
+                        } else {
+                            format!("RESERVE ({}/{})", ascension.stash.len(), cap)
+                        };
+                        let st_fs = if compact_asc || portrait_asc { 11.5 } else { 13.5 };
+                        draw_text(&st_lbl, panel_x + pad, panel_y + 15.0, st_fs, Color::from_rgba(176, 242, 218, 245));
+
+                        let mut stash_click: Option<usize> = None;
+                        for s_i in 0..cap {
+                            let sx = panel_x + pad + s_i as f32 * (st_tw + st_gap);
+                            let sy = panel_y + 20.0;
+                            let sr = Rect::new(sx, sy, st_tw, st_th);
+                            let shov = !input_blocked && sr.contains(Vec2::new(mx, my));
+                            if let Some(&spec) = ascension.stash.get(s_i) {
+                                draw_tile_25d(
+                                    &assets,
+                                    &settings,
+                                    spec.kind,
+                                    spec.material,
+                                    false,
+                                    sr,
+                                    (st_tw * 0.1).clamp(2.5, 4.5),
+                                    true,
+                                    false,
+                                    false,
+                                    shov,
+                                );
+                            } else {
+                                draw_rectangle(
+                                    sr.x,
+                                    sr.y,
+                                    sr.w,
+                                    sr.h,
+                                    if shov && selected.is_some() {
+                                        Color::from_rgba(32, 86, 68, 225)
+                                    } else {
+                                        Color::from_rgba(18, 30, 26, 200)
+                                    },
+                                );
+                                draw_rectangle_lines(
+                                    sr.x,
+                                    sr.y,
+                                    sr.w,
+                                    sr.h,
+                                    1.4,
+                                    if shov && selected.is_some() {
+                                        Color::from_rgba(112, 248, 206, 255)
+                                    } else {
+                                        Color::from_rgba(98, 134, 118, 175)
+                                    },
+                                );
+                            }
+                            if shov && is_mouse_button_pressed(MouseButton::Left) {
+                                stash_click = Some(s_i);
+                            }
+                        }
+
+                        if let Some(s_i) = stash_click {
+                            if let Some(sel_idx) = selected {
+                                if board.is_free(sel_idx) {
+                                    let sel_spec = board::TileSpec {
+                                        kind: board.tiles[sel_idx].kind,
+                                        material: board.tiles[sel_idx].material,
+                                    };
+                                    let direct_match = ascension
+                                        .stash
+                                        .get(s_i)
+                                        .is_some_and(|other| {
+                                            sel_spec.matches_ext(other, mirror_on, vortex_on, jokers_disabled)
+                                        });
+                                    let matched_pair = if direct_match {
+                                        if let Some((pos, sp)) = board.pop_free_tile(sel_idx) {
+                                            let partner = ascension.stash.remove(s_i);
+                                            Some((pos, partner, sp))
+                                        } else {
+                                            None
+                                        }
+                                    } else if ascension.stash.len() < cap {
+                                        if let Some((pos, sp)) = board.pop_free_tile(sel_idx) {
+                                            selected = None;
+                                            hint_pair = None;
+                                            if let Some((a, b)) = ascension.deposit_into_stash(sp, &mut ui_rng) {
+                                                Some((pos, a, b))
+                                            } else {
+                                                sounds.play_select();
+                                                saved_run_summary = persist_ascension_run(
+                                                    save::SavedAscensionPhase::Playing,
+                                                    &ascension,
+                                                    &board,
+                                                    &architect_board,
+                                                );
+                                                None
+                                            }
+                                        } else {
+                                            None
+                                        }
+                                    } else {
+                                        sounds.play_error();
+                                        None
+                                    };
+
+                                    if let Some((pos, a, b)) = matched_pair {
+                                        selected = None;
+                                        hint_pair = None;
+                                        let mv = RemovedMove {
+                                            specs: vec![a, b],
+                                            positions: vec![pos, pos],
+                                            is_triplet: false,
+                                        };
+                                        ascension.last_move_from_stash = true;
+                                        let jade_rem = board.active_jade_count();
+                                        let bag_j = ascension.bag.joker_count();
+                                        let (_base, mult, total, coins_gained, _pen, _sp, _fh, seq_done) =
+                                            ascension.score_move(&mv, jade_rem, 0, bag_j, &meta);
+                                        ascension.last_move_from_stash = false;
+                                        if seq_done {
+                                            sounds.play_sequence_complete();
+                                            ascension.active_sequence = AscensionRun::roll_sequence(&mut ui_rng, ascension.act);
+                                        }
+                                        sounds.play_pair_combo(ascension.combo_mult);
+                                        let sx_mid = panel_x + panel_w * 0.5;
+                                        Particle::spawn_burst(
+                                            &mut particles,
+                                            sx_mid,
+                                            panel_y + panel_h * 0.5,
+                                            (12 + mult as usize * 3).min(30),
+                                            Color::from_rgba(92, 238, 198, 255),
+                                            1.0,
+                                        );
+                                        floating_texts.push(FloatingText::new(
+                                            format!("RESERVE +{total}"),
+                                            sx_mid,
+                                            panel_y - 12.0,
+                                            Color::from_rgba(112, 248, 206, 255),
+                                            26.0,
+                                        ));
+                                        if coins_gained > 0 {
+                                            FlyingToken::spawn_coins(&mut flying_tokens, sx_mid, panel_y, 82.0, 74.0, (coins_gained as usize).min(6));
+                                        }
+                                        saved_run_summary = persist_ascension_run(
+                                            save::SavedAscensionPhase::Playing,
+                                            &ascension,
+                                            &board,
+                                            &architect_board,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     rem_count = board.remaining_count();
                     avail_pairs_count = board
                         .available_pairs_ext(mirror_on, vortex_on, jokers_disabled)
@@ -10319,6 +10596,42 @@ mod balance_tests {
         assert_eq!(run.sell_bonus(), 1);
         run.refresh_shop_items(&mut rng, &meta);
         assert_eq!(run.shop_items.len(), 6);
+    }
+
+    #[test]
+    fn reserve_starter_stash_auto_matches_and_exclusives_filter() {
+        let mut rng = Rng::new(2626);
+        let mut meta = MetaProgress::default();
+        meta.ascension_tutorial_done = true;
+
+        // Non-Reserve starter has 0 stash capacity and never sees Reserve-exclusive Talismans
+        let eq = AscensionRun::new(AscensionStarter::Equilibre, &mut rng, &meta);
+        assert_eq!(eq.max_stash_slots(), 0);
+        for item in &eq.shop_items {
+            if let ShopOffer::Talisman(t, _) = item.offer {
+                assert!(!t.is_reserve_exclusive());
+            }
+        }
+
+        // Reserve starter has 4 stash slots (up to 6 with CoffreElargi) and auto-matches pairs
+        let mut res = AscensionRun::new(AscensionStarter::Reserve, &mut rng, &meta);
+        assert_eq!(res.max_stash_slots(), 4);
+        res.talismans.push((TalismanKind::CoffreElargi, 2));
+        assert_eq!(res.max_stash_slots(), 6);
+
+        let t1 = board::TileSpec::normal(TileKind::Bamboo(5));
+        assert!(res.deposit_into_stash(t1, &mut rng).is_none());
+        assert_eq!(res.stash.len(), 1);
+        let matched = res.deposit_into_stash(t1, &mut rng);
+        assert!(matched.is_some());
+        assert!(res.stash.is_empty());
+
+        // Boss Devourer removes a valid pair cleanly
+        let mut b = new_ascension_board(&res, &mut rng);
+        let before = b.remaining_count();
+        let devoured = b.devour_random_suit_pair();
+        assert!(devoured.is_some());
+        assert_eq!(b.remaining_count(), before - 2);
     }
 }
 

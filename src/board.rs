@@ -62,6 +62,7 @@ pub enum AscensionStarter {
     SablierVent,
     TrioOr,
     Arcaniste,
+    Reserve,
 }
 
 impl AscensionStarter {
@@ -73,6 +74,7 @@ impl AscensionStarter {
             AscensionStarter::SablierVent => "SablierVent",
             AscensionStarter::TrioOr => "TrioOr",
             AscensionStarter::Arcaniste => "Arcaniste",
+            AscensionStarter::Reserve => "Reserve",
         }
     }
 
@@ -84,11 +86,12 @@ impl AscensionStarter {
             "SablierVent" => Some(AscensionStarter::SablierVent),
             "TrioOr" => Some(AscensionStarter::TrioOr),
             "Arcaniste" => Some(AscensionStarter::Arcaniste),
+            "Reserve" => Some(AscensionStarter::Reserve),
             _ => None,
         }
     }
 
-    pub fn all() -> [AscensionStarter; 6] {
+    pub fn all() -> [AscensionStarter; 7] {
         [
             AscensionStarter::Equilibre,
             AscensionStarter::Architecte,
@@ -96,6 +99,7 @@ impl AscensionStarter {
             AscensionStarter::SablierVent,
             AscensionStarter::TrioOr,
             AscensionStarter::Arcaniste,
+            AscensionStarter::Reserve,
         ]
     }
 
@@ -107,6 +111,7 @@ impl AscensionStarter {
             AscensionStarter::SablierVent => "Set Sablier du Vent",
             AscensionStarter::TrioOr => "Set Trio d'Or",
             AscensionStarter::Arcaniste => "Set Arcaniste",
+            AscensionStarter::Reserve => "Set La Reserve",
         }
     }
 
@@ -118,6 +123,7 @@ impl AscensionStarter {
             AscensionStarter::SablierVent => "Mode Chrono / Combo",
             AscensionStarter::TrioOr => "Triples explosifs",
             AscensionStarter::Arcaniste => "Maitre des Sorts",
+            AscensionStarter::Reserve => "Tampon 4 Tuiles !",
         }
     }
 
@@ -141,6 +147,9 @@ impl AscensionStarter {
             AscensionStarter::Arcaniste => {
                 "Demarre avec le Sceau des Arcanes (3 Sorts), 2 Sorts offerts et 6 Pieces !"
             }
+            AscensionStarter::Reserve => {
+                "Stockez jusqu'a 4 tuiles en Reserve pour debloquer le plateau et former des paires dedans ! Talismans exclusifs inclus."
+            }
         }
     }
 
@@ -152,6 +161,7 @@ impl AscensionStarter {
             AscensionStarter::SablierVent => "Atteindre l'Acte 3 en Ascension",
             AscensionStarter::TrioOr => "Vaincre le Boss Final (Acte 4)",
             AscensionStarter::Arcaniste => "Lancer 3 Sorts ou atteindre l'Acte 2",
+            AscensionStarter::Reserve => "Debloque des le depart",
         }
     }
 
@@ -170,6 +180,7 @@ impl AscensionStarter {
             AscensionStarter::Arcaniste => {
                 total_spells_cast >= 3 || best_act >= 2 || ascension_wins >= 1
             }
+            AscensionStarter::Reserve => true,
         }
     }
 }
@@ -228,6 +239,12 @@ impl TileBag {
             AscensionStarter::Arcaniste => {
                 let mut bag = Self::new_ascension(rng);
                 bag.upgrade_normal_pairs(TileMaterial::Jade, 1, rng);
+                bag.upgrade_normal_pairs(TileMaterial::Glass, 1, rng);
+                bag
+            }
+            AscensionStarter::Reserve => {
+                let mut bag = Self::new_ascension(rng);
+                bag.upgrade_normal_pairs(TileMaterial::Gold, 1, rng);
                 bag.upgrade_normal_pairs(TileMaterial::Glass, 1, rng);
                 bag
             }
@@ -968,6 +985,25 @@ impl Board {
         self.tiles[a].active = false;
         self.tiles[b].active = false;
         Some((kind.suit(), vec![self.tiles[a].pos, self.tiles[b].pos]))
+    }
+
+    /// Removes a single free non-Stone tile from the board to deposit into the Reserve Stash.
+    pub fn pop_free_tile(&mut self, idx: usize) -> Option<(TilePos, TileSpec)> {
+        if idx >= self.tiles.len() || !self.is_free(idx) {
+            return None;
+        }
+        let tile = self.tiles[idx];
+        if tile.material == TileMaterial::Stone {
+            return None;
+        }
+        self.tiles[idx].active = false;
+        Some((
+            tile.pos,
+            TileSpec {
+                kind: tile.kind,
+                material: tile.material,
+            },
+        ))
     }
 
     /// Returns active non-Stone tile indices within `radius_xy` half-tile units and `|dz| <= 1` of `center`.
