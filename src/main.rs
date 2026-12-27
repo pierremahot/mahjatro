@@ -4267,7 +4267,7 @@ impl LayoutProfile {
     }
 }
 
-const APP_VERSION: &str = "v22";
+const APP_VERSION: &str = "v23";
 
 /// Draws a subtle version watermark along the bottom edge of every screen.
 fn draw_version_watermark(sw: f32, sh: f32, state: GameState, layout: LayoutProfile) {
