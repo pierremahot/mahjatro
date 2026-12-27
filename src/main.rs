@@ -4351,6 +4351,8 @@ async fn main() {
     let mut classic_got_purist_star = false;
     let mut classic_elapsed_secs: f32 = 0.0;
     let mut classic_new_record = false;
+    let mut classic_replay_actions: Vec<mahjatro_core::ReplayAction> = Vec::new();
+    let mut classic_last_action_secs: f32 = 0.0;
     let mut drag_talisman: Option<usize> = None;
     let mut drag_seal: Option<usize> = None;
 
@@ -4417,6 +4419,13 @@ async fn main() {
                     settings_save_feedback = Some(err.to_string());
                 }
             }
+        }
+
+        if let Some(cloud_meta) = save::poll_cloud_merge_save() {
+            meta = save::merge_meta_progress(&meta, &cloud_meta);
+            save::save_state(&settings, sounds.enabled, &meta);
+            sounds.play_gong();
+            unlock_banner = Some(("Sauvegarde Cloud fusionnee !".to_string(), 3.8));
         }
 
         // Camera Zoom & Pan active during board play (mouse wheel + middle drag + 2-finger touch pinch)
@@ -5333,6 +5342,11 @@ async fn main() {
                             selected_classic_mode = ClassicModeKind::Daily(today);
                             classic_board_seed = today;
                             let (nb, nt) = new_classic_board_for_mode(selected_classic_mode, classic_board_seed);
+                            classic_replay_actions.clear();
+                            classic_last_action_secs = 0.0;
+                            if let Ok(mj) = serde_json::to_string(&mahjatro_core::GameMode::ClassicDaily { day_index: today }) {
+                                save::notify_online_run_start(&mj);
+                            }
                             board = nb;
                             classic_title = nt;
                             classic_win_recorded = false;
@@ -5468,6 +5482,11 @@ async fn main() {
                                     settings.large_classic_board = preset == ClassicBoardPreset::PetitJardin;
                                     classic_board_seed = ui_rng.next_u64();
                                     let (nb, nt) = new_classic_board_for_mode(selected_classic_mode, classic_board_seed);
+                                    classic_replay_actions.clear();
+                                    classic_last_action_secs = 0.0;
+                                    if let Ok(mj) = serde_json::to_string(&mahjatro_core::GameMode::ClassicPreset { preset_id: preset.index() as u8 }) {
+                                        save::notify_online_run_start(&mj);
+                                    }
                                     board = nb;
                                     classic_title = nt;
                                     classic_win_recorded = false;
@@ -6241,6 +6260,13 @@ async fn main() {
                                     let p_prev = board.tiles[prev].pos;
                                     let p_curr = board.tiles[idx].pos;
                                     if let Some((ka, _kb)) = board.remove_pair(prev, idx) {
+                                        let dt_ms = ((classic_elapsed_secs - classic_last_action_secs).max(0.0) * 1000.0).round() as u32;
+                                        classic_last_action_secs = classic_elapsed_secs;
+                                        classic_replay_actions.push(mahjatro_core::ReplayAction::MatchPair {
+                                            dt_ms: dt_ms.max(1),
+                                            tile_a: prev as u16,
+                                            tile_b: idx as u16,
+                                        });
                                         let r1 = metrics.face_rect(p_prev.x, p_prev.y, p_prev.z);
                                         let r2 = metrics.face_rect(p_curr.x, p_curr.y, p_curr.z);
                                         let suit_col = ka.suit().color();
@@ -6312,6 +6338,27 @@ async fn main() {
                                                 }
                                                 collect_new_unlocks(&before_u, &meta, &mut pending_unlock_recap, &mut unlock_banner);
                                                 save::save_state(&settings, sounds.enabled, &meta);
+                                                let replay_mode = match selected_classic_mode {
+                                                    ClassicModeKind::Preset(p) => Some(mahjatro_core::GameMode::ClassicPreset {
+                                                        preset_id: p.index() as u8,
+                                                    }),
+                                                    ClassicModeKind::Daily(day) => Some(mahjatro_core::GameMode::ClassicDaily {
+                                                        day_index: day,
+                                                    }),
+                                                    ClassicModeKind::Journey(_) => None,
+                                                };
+                                                if let Some(rmode) = replay_mode {
+                                                    let payload = mahjatro_core::ReplayPayload {
+                                                        format_version: mahjatro_core::REPLAY_FORMAT_VERSION,
+                                                        engine_version: mahjatro_core::ENGINE_VERSION,
+                                                        seed: classic_board_seed,
+                                                        mode: rmode,
+                                                        actions: classic_replay_actions.clone(),
+                                                    };
+                                                    if let Ok(rj) = serde_json::to_string(&payload) {
+                                                        save::notify_online_run_submit(&rj);
+                                                    }
+                                                }
                                                 if !pending_unlock_recap.is_empty() && !recap_active {
                                                     recap_active = true;
                                                     recap_index = 0;

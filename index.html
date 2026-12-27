@@ -384,6 +384,37 @@
             console.warn("Mahjatro clear run error:", e);
           }
         };
+        importObject.env.mahjatro_online_run_start = function (ptr, len) {
+          try {
+            const bytes = new Uint8Array(wasm_memory.buffer, ptr, len);
+            const modeJson = new TextDecoder("utf-8").decode(bytes);
+            if (window.__mahjatroApi && window.__mahjatroApi.onRunStart) {
+              window.__mahjatroApi.onRunStart(modeJson);
+            }
+          } catch (_) {}
+        };
+        importObject.env.mahjatro_online_run_submit = function (ptr, len) {
+          try {
+            const bytes = new Uint8Array(wasm_memory.buffer, ptr, len);
+            const replayJson = new TextDecoder("utf-8").decode(bytes);
+            if (window.__mahjatroApi && window.__mahjatroApi.onRunSubmit) {
+              window.__mahjatroApi.onRunSubmit(replayJson);
+            }
+          } catch (_) {}
+        };
+        importObject.env.mahjatro_take_cloud_merge = function (ptr, max_len) {
+          try {
+            const text = window.__mahjatroPendingCloudMerge;
+            if (!text) return 0;
+            window.__mahjatroPendingCloudMerge = null;
+            const bytes = new TextEncoder().encode(text);
+            const n = Math.min(bytes.length, max_len);
+            new Uint8Array(wasm_memory.buffer, ptr, n).set(bytes.subarray(0, n));
+            return n;
+          } catch (_) {
+            return 0;
+          }
+        };
         importObject.env.mahjatro_device_info = function () {
           try {
             let flags = 0;
@@ -583,7 +614,7 @@
           pushBtn.type = "button";
           pushBtn.addEventListener("click", async () => {
             const metaPayload = localStorage.getItem("mahjatro_save_v1") || "";
-            const runPayload = localStorage.getItem("mahjatro_run_v1");
+            const runPayload = localStorage.getItem("mahjatro_ascension_run_v1");
             const res = await window.__mahjatroApi.authFetch("/api/cloud-save", {
               method: "POST",
               body: JSON.stringify({
@@ -599,7 +630,7 @@
             }
             renderModal();
           });
-          const pullBtn = el("button", "secondary", "Restaurer du Cloud");
+          const pullBtn = el("button", "secondary", "Fusionner du Cloud");
           pullBtn.type = "button";
           pullBtn.addEventListener("click", async () => {
             const res = await window.__mahjatroApi.authFetch("/api/cloud-save");
@@ -614,11 +645,10 @@
               renderModal();
               return;
             }
-            localStorage.setItem("mahjatro_save_v1", rec.meta_payload);
-            if (rec.active_run_payload) {
-              localStorage.setItem("mahjatro_run_v1", rec.active_run_payload);
-            }
-            window.location.reload();
+            // Stage cloud payload for lossless monotone merge inside WASM (keeps best of local + cloud).
+            window.__mahjatroPendingCloudMerge = rec.meta_payload;
+            statusMessage = "Fusion Cloud en cours (aucun unlock perdu) !";
+            renderModal();
           });
           cloudRow.appendChild(pushBtn);
           cloudRow.appendChild(pullBtn);
@@ -733,6 +763,8 @@
         await fetchProviders();
       }
 
+      let activeRunTicket = null;
+
       window.__mahjatroApi = {
         get baseUrl() {
           return apiBase;
@@ -745,6 +777,39 @@
         },
         loginUrl(provider) {
           return apiBase + "/auth/login/" + encodeURIComponent(provider);
+        },
+        async onRunStart(modeJson) {
+          activeRunTicket = null;
+          if (!accessToken) return;
+          try {
+            const mode = JSON.parse(modeJson);
+            const res = await this.authFetch("/api/runs/start", {
+              method: "POST",
+              body: JSON.stringify({ mode }),
+            });
+            if (res.ok) {
+              activeRunTicket = await res.json();
+            }
+          } catch (_) {}
+        },
+        async onRunSubmit(replayJson) {
+          if (!accessToken || !activeRunTicket) return;
+          const ticket = activeRunTicket;
+          activeRunTicket = null;
+          try {
+            const replay = JSON.parse(replayJson);
+            replay.seed = ticket.seed;
+            const res = await this.authFetch("/api/runs/submit", {
+              method: "POST",
+              body: JSON.stringify({ run_id: ticket.run_id, replay }),
+            });
+            if (res.ok) {
+              const out = await res.json();
+              statusMessage = out.shared_on_leaderboard
+                ? "Score publie au classement (" + out.verification.official_score + " pts) !"
+                : "Partie verifiee (partage classements desactive).";
+            }
+          } catch (_) {}
         },
         async devLogin(displayName) {
           if (!isLocal) return null;

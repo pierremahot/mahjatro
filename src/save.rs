@@ -692,6 +692,115 @@ unsafe extern "C" {
     fn mahjatro_save_run(ptr: *const u8, len: usize);
     fn mahjatro_load_run(ptr: *mut u8, max_len: usize) -> usize;
     fn mahjatro_clear_run();
+    fn mahjatro_online_run_start(ptr: *const u8, len: usize);
+    fn mahjatro_online_run_submit(ptr: *const u8, len: usize);
+    fn mahjatro_take_cloud_merge(ptr: *mut u8, max_len: usize) -> usize;
+}
+
+/// Non-blocking notification to the JS bridge when a Classic/Daily run starts.
+/// Silently ignored when offline or not signed in.
+pub fn notify_online_run_start(mode_json: &str) {
+    #[cfg(target_arch = "wasm32")]
+    unsafe {
+        mahjatro_online_run_start(mode_json.as_ptr(), mode_json.len());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = mode_json;
+    }
+}
+
+/// Non-blocking submission of a recorded replay JSON payload to the JS bridge.
+/// Silently ignored when offline or not signed in.
+pub fn notify_online_run_submit(replay_json: &str) {
+    #[cfg(target_arch = "wasm32")]
+    unsafe {
+        mahjatro_online_run_submit(replay_json.as_ptr(), replay_json.len());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = replay_json;
+    }
+}
+
+/// Polls an incoming Cloud Save payload staged by the JS Online modal for lossless monotone merge.
+pub fn poll_cloud_merge_save() -> Option<MetaProgress> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let mut buf = vec![0u8; 24_576];
+        let len = unsafe { mahjatro_take_cloud_merge(buf.as_mut_ptr(), buf.len()) };
+        if len == 0 {
+            return None;
+        }
+        buf.truncate(len.min(buf.len()));
+        let text = String::from_utf8(buf).ok()?;
+        let loaded = deserialize(&text)?;
+        Some(loaded.meta)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        None
+    }
+}
+
+fn min_nonzero(a: u32, b: u32) -> u32 {
+    match (a, b) {
+        (0, x) | (x, 0) => x,
+        (x, y) => x.min(y),
+    }
+}
+
+/// Lossless monotone CRDT-like merge of two `MetaProgress` profiles (e.g., offline Chuwi + Cloud).
+/// Never loses unlocks, keeps max counters/scores and min non-zero best times.
+pub fn merge_meta_progress(local: &MetaProgress, remote: &MetaProgress) -> MetaProgress {
+    let mut merged = local.clone();
+    merged.classic_wins = merged.classic_wins.max(remote.classic_wins);
+    for i in 0..12 {
+        merged.classic_preset_wins[i] = merged.classic_preset_wins[i].max(remote.classic_preset_wins[i]);
+        merged.classic_preset_best_secs[i] =
+            min_nonzero(merged.classic_preset_best_secs[i], remote.classic_preset_best_secs[i]);
+    }
+    merged.classic_journey_level = merged.classic_journey_level.max(remote.classic_journey_level);
+    merged.classic_journey_best_secs =
+        min_nonzero(merged.classic_journey_best_secs, remote.classic_journey_best_secs);
+    merged.classic_purist_stars = merged.classic_purist_stars.max(remote.classic_purist_stars);
+    merged.daily_last_day = merged.daily_last_day.max(remote.daily_last_day);
+    merged.daily_streak = merged.daily_streak.max(remote.daily_streak);
+    merged.daily_best_secs = min_nonzero(merged.daily_best_secs, remote.daily_best_secs);
+    merged.ascension_wins = merged.ascension_wins.max(remote.ascension_wins);
+    merged.best_act = merged.best_act.max(remote.best_act);
+    merged.best_combo = merged.best_combo.max(remote.best_combo);
+    merged.best_single_move = merged.best_single_move.max(remote.best_single_move);
+    merged.total_joker_pairs = merged.total_joker_pairs.max(remote.total_joker_pairs);
+    merged.total_triplets = merged.total_triplets.max(remote.total_triplets);
+    merged.best_coins = merged.best_coins.max(remote.best_coins);
+    merged.total_speed_pairs = merged.total_speed_pairs.max(remote.total_speed_pairs);
+    merged.total_spells_cast = merged.total_spells_cast.max(remote.total_spells_cast);
+    merged.total_gold_pairs = merged.total_gold_pairs.max(remote.total_gold_pairs);
+    merged.best_jade_held = merged.best_jade_held.max(remote.best_jade_held);
+    merged.total_bosses_defeated = merged.total_bosses_defeated.max(remote.total_bosses_defeated);
+    for i in 0..6 {
+        merged.boss_defeat_counts[i] = merged.boss_defeat_counts[i].max(remote.boss_defeat_counts[i]);
+        merged.boss_best_scores[i] = merged.boss_best_scores[i].max(remote.boss_best_scores[i]);
+    }
+    for &t in &remote.seen_talismans {
+        merged.mark_talisman(t);
+    }
+    for &s in &remote.seen_seals {
+        merged.mark_seal(s);
+    }
+    for &sp in &remote.seen_spells {
+        merged.mark_spell(sp);
+    }
+    for &b in &remote.seen_boss_ids {
+        if !merged.seen_boss_ids.contains(&b) {
+            merged.seen_boss_ids.push(b);
+        }
+    }
+    merged
 }
 
 /// Browser environment flags: bit 0 = touch, bit 1 = mobile UA, bit 2 = standalone PWA.
@@ -1959,5 +2068,30 @@ seen_spells=EclipseRouge,SortInconnu
         // Reject corrupt input
         assert!(deserialize_run("not a valid run save").is_none());
         assert!(deserialize_run("run_save_version=1\nphase=Playing\nstarter=Equilibre\n").is_none());
+    }
+
+    #[test]
+    fn merge_meta_progress_preserves_best_of_both_devices() {
+        let mut local = MetaProgress::default();
+        local.classic_wins = 5;
+        local.classic_preset_best_secs[0] = 140;
+        local.classic_preset_best_secs[1] = 0;
+        local.mark_talisman(TalismanKind::JadePur);
+        local.best_single_move = 900;
+
+        let mut remote = MetaProgress::default();
+        remote.classic_wins = 8;
+        remote.classic_preset_best_secs[0] = 180;
+        remote.classic_preset_best_secs[1] = 95;
+        remote.mark_talisman(TalismanKind::DragonEmpereur);
+        remote.best_single_move = 600;
+
+        let merged = merge_meta_progress(&local, &remote);
+        assert_eq!(merged.classic_wins, 8);
+        assert_eq!(merged.classic_preset_best_secs[0], 140);
+        assert_eq!(merged.classic_preset_best_secs[1], 95);
+        assert_eq!(merged.best_single_move, 900);
+        assert!(merged.seen_talismans.contains(&TalismanKind::JadePur));
+        assert!(merged.seen_talismans.contains(&TalismanKind::DragonEmpereur));
     }
 }

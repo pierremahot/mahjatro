@@ -1,0 +1,47 @@
+# Example ConfigMap & Ingress (copy to your private K3s infra repo and customize your domain/TLS).
+# Never commit real OAuth secrets or JWT_SECRET to Git!
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mahjatro-server-config
+data:
+  BIND_ADDR: "0.0.0.0:8081"
+  PUBLIC_API_URL: "https://mahjatro-api.example.com"
+  FRONTEND_REDIRECT_URL: "https://pierremahot.github.io/mahjatro/"
+  ALLOWED_ORIGINS: "https://pierremahot.github.io"
+  DEV_AUTH_ENABLED: "false"
+  RUST_LOG: "mahjatro_server=info"
+---
+# Create the Secret imperatively or via SealedSecrets / ExternalSecrets on your cluster:
+#
+# kubectl create secret generic mahjatro-server-secrets \
+#   --from-literal=JWT_SECRET="$(openssl rand -hex 32)" \
+#   --from-literal=GOOGLE_CLIENT_ID="..." \
+#   --from-literal=GOOGLE_CLIENT_SECRET="..." \
+#   --from-literal=GITHUB_CLIENT_ID="..." \
+#   --from-literal=GITHUB_CLIENT_SECRET="..." \
+#   --from-literal=DISCORD_CLIENT_ID="..." \
+#   --from-literal=DISCORD_CLIENT_SECRET="..."
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: mahjatro-server
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+spec:
+  tls:
+    - hosts:
+        - mahjatro-api.example.com
+      secretName: wildcard-tls-secret
+  rules:
+    - host: mahjatro-api.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: mahjatro-server
+                port:
+                  number: 80
