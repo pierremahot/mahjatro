@@ -3116,7 +3116,7 @@ fn compute_board_metrics(
 #[derive(Clone)]
 struct UnlockSnapshot {
     conditions: [bool; 22],
-    starters: [bool; 6],
+    starters: [bool; 7],
     presets: [bool; 12],
 }
 
@@ -3126,7 +3126,7 @@ impl UnlockSnapshot {
         for (i, c) in UnlockCondition::all().into_iter().enumerate() {
             conditions[i] = c.is_unlocked(meta);
         }
-        let mut starters = [false; 6];
+        let mut starters = [false; 7];
         for (i, s) in AscensionStarter::all().into_iter().enumerate() {
             starters[i] = s.is_unlocked(meta.best_act, meta.ascension_wins, meta.total_spells_cast);
         }
@@ -10632,6 +10632,18 @@ mod balance_tests {
         let devoured = b.devour_random_suit_pair();
         assert!(devoured.is_some());
         assert_eq!(b.remaining_count(), before - 2);
+    }
+
+    #[test]
+    fn unlock_snapshot_matches_all_enum_lengths() {
+        let mut meta = MetaProgress::default();
+        let before = UnlockSnapshot::capture(&meta);
+        meta.classic_wins = 1;
+        let mut recap = Vec::new();
+        let mut banner = None;
+        let changed = collect_new_unlocks(&before, &meta, &mut recap, &mut banner);
+        assert!(changed);
+        assert!(!recap.is_empty());
     }
 }
 
