@@ -847,7 +847,7 @@ checksum = "64b1d96218903768c1ce078b657c0d5965465c95a60d2682fd97443c9d2483dd"
 
 [[package]]
 name = "mahjatro"
-version = "0.1.0"
+version = "0.27.0"
 dependencies = [
  "macroquad",
  "mahjatro-core",
@@ -856,14 +856,14 @@ dependencies = [
 
 [[package]]
 name = "mahjatro-core"
-version = "0.1.0"
+version = "0.27.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "mahjatro-server"
-version = "0.1.0"
+version = "0.27.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
