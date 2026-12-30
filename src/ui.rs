@@ -4190,6 +4190,7 @@ pub struct SettingsAction {
     pub test_gong: bool,
     pub export_save: bool,
     pub import_save: bool,
+    pub open_online: bool,
     pub clicked_any: bool,
 }
 
@@ -4201,6 +4202,7 @@ pub fn draw_settings_modal(
     save_feedback: Option<&str>,
     app_version: &str,
     device_label: &str,
+    show_online_btn: bool,
 ) -> SettingsAction {
     let sw = screen_width();
     let sh = screen_height();
@@ -4210,6 +4212,7 @@ pub fn draw_settings_modal(
         test_gong: false,
         export_save: false,
         import_save: false,
+        open_online: false,
         clicked_any: false,
     };
 
@@ -4440,15 +4443,42 @@ pub fn draw_settings_modal(
     }
 
     let close_h = if compact_h { 38.0 } else { 46.0 };
-    let close_w = 200.0f32.min(pw - 40.0);
-    let close_btn = Button::new(
-        Rect::new(px + (pw - close_w) * 0.5, py + ph - close_h - 12.0, close_w, close_h),
-        "Fermer",
-        Color::from_rgba(124, 58, 48, 255),
-    );
-    if close_btn.draw_and_check() || is_key_pressed(KeyCode::Escape) {
-        act.close = true;
-        act.clicked_any = true;
+    let foot_y = py + ph - close_h - 12.0;
+    if show_online_btn {
+        let gap = 12.0;
+        let online_w = (if compact_w { 164.0f32 } else { 220.0f32 }).min((pw - 52.0) * 0.56);
+        let close_w = (if compact_w { 120.0f32 } else { 180.0f32 }).min((pw - 52.0) * 0.44);
+        let total_w = online_w + gap + close_w;
+        let fx = px + (pw - total_w) * 0.5;
+        let online_btn = Button::new(
+            Rect::new(fx, foot_y, online_w, close_h),
+            if compact_w { "En ligne" } else { "Compte En Ligne" },
+            Color::from_rgba(32, 108, 86, 255),
+        );
+        if online_btn.draw_and_check() {
+            act.open_online = true;
+            act.clicked_any = true;
+        }
+        let close_btn = Button::new(
+            Rect::new(fx + online_w + gap, foot_y, close_w, close_h),
+            "Fermer",
+            Color::from_rgba(124, 58, 48, 255),
+        );
+        if close_btn.draw_and_check() || is_key_pressed(KeyCode::Escape) {
+            act.close = true;
+            act.clicked_any = true;
+        }
+    } else {
+        let close_w = 200.0f32.min(pw - 40.0);
+        let close_btn = Button::new(
+            Rect::new(px + (pw - close_w) * 0.5, foot_y, close_w, close_h),
+            "Fermer",
+            Color::from_rgba(124, 58, 48, 255),
+        );
+        if close_btn.draw_and_check() || is_key_pressed(KeyCode::Escape) {
+            act.close = true;
+            act.clicked_any = true;
+        }
     }
 
     act

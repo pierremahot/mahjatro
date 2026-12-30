@@ -72,37 +72,67 @@
       right: max(14px, env(safe-area-inset-right));
       display: flex;
       align-items: center;
-      gap: 8px;
-      padding: 7px 13px;
-      background: rgba(14, 34, 24, 0.92);
-      border: 1.5px solid rgba(230, 192, 84, 0.78);
+      gap: 7px;
+      max-width: min(260px, 46vw);
+      padding: 6px 12px;
+      background: linear-gradient(180deg, rgba(20, 50, 36, 0.92), rgba(12, 30, 22, 0.95));
+      border: 1.5px solid rgba(230, 192, 84, 0.72);
       border-radius: 999px;
       color: #f8f2dc;
       font-family: system-ui, -apple-system, sans-serif;
-      font-size: 13px;
+      font-size: 12.5px;
       font-weight: 600;
+      letter-spacing: 0.01em;
       cursor: pointer;
-      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.42);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 240, 180, 0.16);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
       z-index: 9990;
       user-select: none;
+      transition: opacity 0.18s ease, transform 0.18s ease, background 0.15s ease, border-color 0.15s ease;
+    }
+    #online-pill.pill-hidden {
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(-8px);
     }
     #online-pill:hover {
-      background: rgba(24, 58, 40, 0.96);
+      background: linear-gradient(180deg, rgba(28, 68, 48, 0.96), rgba(16, 42, 30, 0.98));
       border-color: #ffd966;
     }
     #online-pill .dot {
-      width: 9px;
-      height: 9px;
+      width: 8px;
+      height: 8px;
       border-radius: 50%;
       background: #889e92;
       flex-shrink: 0;
     }
     #online-pill.connected .dot {
       background: #4ce08a;
-      box-shadow: 0 0 8px rgba(76, 224, 138, 0.8);
+      box-shadow: 0 0 8px rgba(76, 224, 138, 0.85);
     }
     #online-pill.ready .dot {
       background: #f0c954;
+    }
+    #online-pill-label {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    #online-pill .chev {
+      font-size: 10px;
+      opacity: 0.72;
+      flex-shrink: 0;
+    }
+    @media (max-width: 520px) {
+      #online-pill {
+        top: max(8px, env(safe-area-inset-top));
+        right: max(10px, env(safe-area-inset-right));
+        padding: 5px 10px;
+        font-size: 11.5px;
+        gap: 6px;
+        max-width: 44vw;
+      }
     }
     #online-modal-backdrop {
       position: fixed;
@@ -213,7 +243,8 @@
   <canvas id="glcanvas" tabindex="1"></canvas>
   <button id="online-pill" type="button" title="Compte en ligne optionnel & Classements">
     <span class="dot"></span>
-    <span id="online-pill-label">Mode Hors-Ligne</span>
+    <span id="online-pill-label">Hors-ligne</span>
+    <span class="chev" aria-hidden="true">&#9662;</span>
   </button>
   <div id="online-modal-backdrop" role="dialog" aria-modal="true" aria-label="Compte Mahjatro En Ligne">
     <div id="online-modal"></div>
@@ -415,6 +446,20 @@
             return 0;
           }
         };
+        importObject.env.mahjatro_set_online_pill_visible = function (visible) {
+          try {
+            if (window.__mahjatroApi && window.__mahjatroApi.setPillVisible) {
+              window.__mahjatroApi.setPillVisible(!!visible);
+            }
+          } catch (_) {}
+        };
+        importObject.env.mahjatro_open_online_modal = function () {
+          try {
+            if (window.__mahjatroApi && window.__mahjatroApi.openModal) {
+              window.__mahjatroApi.openModal();
+            }
+          } catch (_) {}
+        };
         importObject.env.mahjatro_device_info = function () {
           try {
             let flags = 0;
@@ -472,12 +517,15 @@
         pill.classList.remove("connected", "ready");
         if (currentUser) {
           pill.classList.add("connected");
-          pillLabel.textContent = currentUser.display_name + " (En ligne)";
+          pillLabel.textContent = currentUser.display_name;
+          pill.title = currentUser.display_name + " (En ligne) — Compte, Cloud Save & Classements";
         } else if (serverReachable) {
           pill.classList.add("ready");
-          pillLabel.textContent = "Connexion / En ligne";
+          pillLabel.textContent = "En ligne";
+          pill.title = "Connexion / Compte en ligne & Classements";
         } else {
-          pillLabel.textContent = "Mode Hors-Ligne";
+          pillLabel.textContent = "Hors-ligne";
+          pill.title = "Mode Hors-Ligne (serveur indisponible)";
         }
       }
 
@@ -707,16 +755,25 @@
         modalEl.appendChild(foot);
       }
 
-      pill.addEventListener("click", async (ev) => {
-        ev.stopPropagation();
+      async function openOnlineModal() {
         statusMessage = "";
         backdrop.style.display = "flex";
         await fetchProviders();
         renderModal();
+      }
+
+      pill.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        await openOnlineModal();
       });
       backdrop.addEventListener("click", (ev) => {
         ev.stopPropagation();
         if (ev.target === backdrop) {
+          backdrop.style.display = "none";
+        }
+      });
+      window.addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape" && backdrop.style.display === "flex") {
           backdrop.style.display = "none";
         }
       });
@@ -774,6 +831,12 @@
         },
         get user() {
           return currentUser;
+        },
+        setPillVisible(visible) {
+          pill.classList.toggle("pill-hidden", !visible);
+        },
+        openModal() {
+          openOnlineModal();
         },
         loginUrl(provider) {
           return apiBase + "/auth/login/" + encodeURIComponent(provider);

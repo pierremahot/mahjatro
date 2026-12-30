@@ -9,8 +9,9 @@ use std::collections::VecDeque;
 
 use audio::SoundBank;
 use board::{
-    ascension_layout, classic_journey_config, ArchitectBoard, AscensionStarter, Board,
-    ClassicBoardPreset, RemovedMove, Rng, TileBag, ARCHITECT_COLS, ARCHITECT_ROWS,
+    ascension_layout, ascension_reserve_layout, classic_journey_config, ArchitectBoard,
+    AscensionStarter, Board, ClassicBoardPreset, RemovedMove, Rng, TileBag, ARCHITECT_COLS,
+    ARCHITECT_ROWS,
 };
 use tiles::{
     draw_power_tile_25d, draw_spell_tile_25d, draw_tile_25d, Suit, TileAssets, TileMaterial,
@@ -2461,27 +2462,59 @@ impl AscensionRun {
         if rem == 0 {
             return Some("Plateau vide - Score insuffisant");
         }
-        if rem == 1 {
-            return Some("Impasse - Derniere tuile impossible a apparier");
-        }
         let mirror_on = self.mirror_active();
         let vortex_on = self.vortex_active();
         let jokers_disabled = self.jokers_disabled();
+        let has_stash_free_match =
+            board.has_free_match_against_specs(&self.stash, mirror_on, vortex_on, jokers_disabled);
+        if has_stash_free_match {
+            return None;
+        }
+        let has_any_match = board.has_any_possible_match_ext(mirror_on, vortex_on, jokers_disabled)
+            || board.has_any_match_against_specs(&self.stash, mirror_on, vortex_on, jokers_disabled);
+        if rem == 1 {
+            let has_brise = self.spells.contains(&SpellKind::BriseBoss);
+            let can_masque = !self.stash.is_empty()
+                && self.spells.contains(&SpellKind::MasqueArcane)
+                && (!jokers_disabled || has_brise);
+            let can_align = self.spells.contains(&SpellKind::AlignementZen)
+                && board.has_any_match_against_specs(&self.stash, true, vortex_on, jokers_disabled);
+            let can_brise = has_brise
+                && jokers_disabled
+                && board.has_any_match_against_specs(&self.stash, mirror_on, vortex_on, false);
+            if can_masque || can_align || can_brise {
+                return None;
+            }
+            return Some("Impasse - Derniere tuile impossible a apparier");
+        }
         if !board
             .available_pairs_ext(mirror_on, vortex_on, jokers_disabled)
             .is_empty()
         {
             return None;
         }
-        if !board.has_any_possible_match_ext(mirror_on, vortex_on, jokers_disabled) {
+        // In Reserve mode, if the player still has open Stash capacity and at least one
+        // realizable match remains across (board U stash), they can stash a free tile
+        // to uncover buried tiles (including peeling a vertical stack of 2-3 tiles).
+        if self.stash.len() < self.max_stash_slots() && has_any_match {
+            return None;
+        }
+        if !has_any_match {
             let has_brise = self.spells.contains(&SpellKind::BriseBoss);
             let can_masque =
                 self.spells.contains(&SpellKind::MasqueArcane) && (!jokers_disabled || has_brise);
             let can_align = self.spells.contains(&SpellKind::AlignementZen)
-                && board.has_any_possible_match_ext(true, vortex_on, jokers_disabled);
+                && (board.has_any_possible_match_ext(true, vortex_on, jokers_disabled)
+                    || board.has_any_match_against_specs(
+                        &self.stash,
+                        true,
+                        vortex_on,
+                        jokers_disabled,
+                    ));
             let can_brise = has_brise
                 && jokers_disabled
-                && board.has_any_possible_match_ext(mirror_on, vortex_on, false);
+                && (board.has_any_possible_match_ext(mirror_on, vortex_on, false)
+                    || board.has_any_match_against_specs(&self.stash, mirror_on, vortex_on, false));
             if can_masque || can_align || can_brise {
                 return None;
             }
@@ -3048,7 +3081,16 @@ fn new_classic_board_for_mode(mode: ClassicModeKind, seed: u64) -> (Board, Strin
 }
 
 fn new_ascension_board(run: &AscensionRun, rng: &mut Rng) -> Board {
-    Board::new_from_pairs(&ascension_layout(), &run.bag.pairs, rng.next_u64())
+    if run.starter == AscensionStarter::Reserve {
+        Board::new_from_pairs_for_reserve(
+            &ascension_reserve_layout(),
+            &run.bag.pairs,
+            rng.next_u64(),
+            3,
+        )
+    } else {
+        Board::new_from_pairs(&ascension_layout(), &run.bag.pairs, rng.next_u64())
+    }
 }
 
 fn compute_board_metrics(
@@ -3450,6 +3492,7 @@ fn draw_spell_dock(
     draw_rectangle_lines(px, py, pw, ph, 2.0, Color::from_rgba(148, 162, 248, 195));
 
     let max_slots = ascension.max_spell_slots();
+    let visible_slots = max_slots.max(ascension.spells.len());
     let hdr = format!("SORTS {}/{max_slots}", ascension.spells.len());
     let hdr_fs = if compact { 14.0 } else { 18.0 };
     let hd = measure_text(&hdr, None, hdr_fs as u16, 1.0);
@@ -3466,11 +3509,11 @@ fn draw_spell_dock(
     let left_pressed = is_mouse_button_pressed(MouseButton::Left);
 
     let avail_slot_h = (ph - if compact { 44.0 } else { 96.0 }).max(110.0);
-    let slot_step_max = avail_slot_h / max_slots.max(1) as f32;
+    let slot_step_max = avail_slot_h / visible_slots.max(1) as f32;
     let gap = if compact { 6.0 } else { 14.0 };
     let lbl_h = if compact { 10.0 } else { 18.0 };
     let tile_h: f32 = (slot_step_max - gap - lbl_h)
-        .min(if max_slots >= 3 { 88.0 } else { 104.0 })
+        .min(if visible_slots >= 3 { 88.0 } else { 104.0 })
         .max(38.0);
     let tile_w = (tile_h * 0.77).round().min(pw - 14.0);
     let start_y = py + if compact { 28.0 } else { 42.0 };
@@ -3478,7 +3521,7 @@ fn draw_spell_dock(
     let mut tooltip: Option<(f32, f32, String, String, String, Color)> = None;
     let mut cast_slot: Option<usize> = None;
 
-    for slot in 0..max_slots {
+    for slot in 0..visible_slots {
         let tx = px + (pw - tile_w) * 0.5;
         let ty = start_y + slot as f32 * (tile_h + gap + lbl_h);
         let rect = Rect::new(tx, ty, tile_w, tile_h);
@@ -3587,6 +3630,7 @@ fn draw_spell_strip(
     draw_rectangle_lines(6.0, strip_y, sw - 12.0, strip_h, 1.6, Color::from_rgba(148, 162, 248, 195));
 
     let max_slots = ascension.max_spell_slots();
+    let visible_slots = max_slots.max(ascension.spells.len());
     draw_text(
         &format!("SORTS {}/{max_slots}", ascension.spells.len()),
         14.0,
@@ -3621,13 +3665,13 @@ fn draw_spell_strip(
     let tile_h = (strip_h - 14.0).clamp(40.0, 56.0);
     let tile_w = (tile_h * 0.78).round();
     let gap = 10.0;
-    let total_w = max_slots as f32 * tile_w + (max_slots.saturating_sub(1)) as f32 * gap;
+    let total_w = spells_tray_width(visible_slots, tile_w, gap);
     let start_x = sw - 16.0 - total_w;
     let ty = strip_y + (strip_h - tile_h) * 0.5 + 2.0;
 
     let mut tooltip = None;
     let mut cast_slot = None;
-    for slot in 0..max_slots {
+    for slot in 0..visible_slots {
         let tx = start_x + slot as f32 * (tile_w + gap);
         let rect = Rect::new(tx, ty, tile_w, tile_h);
         if let Some(&sp) = ascension.spells.get(slot) {
@@ -3686,6 +3730,7 @@ fn draw_shop_spells_tray(
     let mut tooltip = None;
     let mut sold_any = false;
     let max_slots = ascension.max_spell_slots();
+    let visible_slots = max_slots.max(ascension.spells.len());
     let sp_cap_fs = if tile_w < 46.0 { 12.0 } else { 15.0 };
     let sp_cap_y = start_y - if tile_w < 46.0 { 5.0 } else { 6.0 };
     let sp_cap_txt = if tile_w < 36.0 {
@@ -3707,7 +3752,7 @@ fn draw_shop_spells_tray(
     let sell_fs = if tile_w < 38.0 { 13.0 } else { 15.0 };
     let sell_ty = if tile_w < 38.0 { 14.0 } else { 16.0 };
 
-    for slot in 0..max_slots {
+    for slot in 0..visible_slots {
         let x = start_x + slot as f32 * (tile_w + gap);
         let rect = Rect::new(x, start_y, tile_w, tile_h);
         if let Some(&sp) = ascension.spells.get(slot) {
@@ -3848,7 +3893,18 @@ fn draw_boss_ambient_vfx(boss: BossKind, sw: f32, sh: f32, top_h: f32, bottom_h:
     }
 }
 
-/// Draws the illustrated 4-Talisman + 2-Seal Mahjong Power Tile tray with:
+/// Exact rendered width of `draw_power_tray` for the given Talisman/Seal slot counts.
+fn power_tray_width(max_tal: usize, max_seal: usize, tile_w: f32, gap: f32) -> f32 {
+    let slots = max_tal + max_seal;
+    slots as f32 * tile_w + slots.saturating_sub(1) as f32 * gap + 14.0
+}
+
+/// Exact rendered width of a horizontal Spell tray for the given slot count.
+fn spells_tray_width(spell_slots: usize, tile_w: f32, gap: f32) -> f32 {
+    spell_slots as f32 * tile_w + spell_slots.saturating_sub(1) as f32 * gap
+}
+
+/// Draws the illustrated 4..=5 Talisman + 2..=3 Seal Mahjong Power Tile tray with:
 /// - Left-to-right drag-and-drop reordering (order impacts +Mult vs xMult!),
 /// - Sequential floating activation badges during Ascension scoring,
 /// - Optional Sell/Replace buttons when inside the Shop.
@@ -4530,7 +4586,7 @@ impl LayoutProfile {
     }
 }
 
-const APP_VERSION: &str = "v26";
+const APP_VERSION: &str = "v27";
 
 /// Draws a subtle version watermark along the bottom edge of every screen.
 fn draw_version_watermark(sw: f32, sh: f32, state: GameState, layout: LayoutProfile) {
@@ -4585,6 +4641,7 @@ async fn main() {
 
     let mut state = GameState::Menu;
     let mut modal = ActiveModal::None;
+    let mut last_online_pill_visible: Option<bool> = None;
     let mut tutorial_step: usize = 0;
     let mut selected_info_suit: Option<Suit> = None;
     let mut selected_workshop_digit: Option<u8> = None;
@@ -4881,6 +4938,11 @@ async fn main() {
         draw_felt_background(&assets);
 
         let input_blocked = modal != ActiveModal::None || recap_active;
+        let show_online_pill = state == GameState::Menu && !input_blocked;
+        if last_online_pill_visible != Some(show_online_pill) {
+            save::set_online_pill_visible(show_online_pill);
+            last_online_pill_visible = Some(show_online_pill);
+        }
         let mut pending_tooltip: Option<(f32, f32, String, String, String, Color)> = None;
 
         match state {
@@ -7137,11 +7199,16 @@ async fn main() {
                     );
                     draw_rectangle_lines(12.0, 74.0, bar_w, 12.0, 1.5, Color::from_rgba(180, 168, 130, 220));
 
-                    // Row 3: Centered compact Power Tray (4 Talismans + 2 Seals)
+                    // Row 3: Centered compact Power Tray (4..=5 Talismans + 2..=3 Seals)
+                    let max_tal = ascension.max_talisman_slots();
+                    let max_seal = ascension.max_seal_slots();
+                    let power_slots = max_tal + max_seal;
                     let p_gap = 4.0;
-                    let p_tw = ((sw - 28.0 - 5.0 * p_gap - 14.0) / 6.0).clamp(30.0, 44.0);
-                    let p_th = (p_tw * 1.18).clamp(36.0, 52.0);
-                    let p_total = 6.0 * p_tw + 5.0 * p_gap + 14.0;
+                    let p_tw = ((sw - 28.0 - power_slots.saturating_sub(1) as f32 * p_gap - 14.0)
+                        / power_slots as f32)
+                        .clamp(26.0, 44.0);
+                    let p_th = (p_tw * 1.18).clamp(32.0, 52.0);
+                    let p_total = power_tray_width(max_tal, max_seal, p_tw, p_gap);
                     let p_x = ((sw - p_total) * 0.5).max(8.0);
                     let (tray_tip, _) = draw_power_tray(
                         &assets,
@@ -7216,12 +7283,17 @@ async fn main() {
                         );
                     }
 
+                    let max_tal = ascension.max_talisman_slots();
+                    let max_seal = ascension.max_seal_slots();
+                    let power_slots = max_tal + max_seal;
                     let tray_x0 = bar_x + bar_w + 10.0;
                     let tray_avail = (right_x0 - 8.0 - tray_x0).max(150.0);
                     let tray_gap = 3.0;
-                    let tray_tw = ((tray_avail - 14.0 - 5.0 * tray_gap) / 6.0).clamp(24.0, 38.0);
+                    let tray_tw = ((tray_avail - 14.0 - power_slots.saturating_sub(1) as f32 * tray_gap)
+                        / power_slots as f32)
+                        .clamp(20.0, 38.0);
                     let tray_th = (tray_tw * 1.24).min(46.0);
-                    let tray_exact_w = 6.0 * tray_tw + 5.0 * tray_gap + 14.0;
+                    let tray_exact_w = power_tray_width(max_tal, max_seal, tray_tw, tray_gap);
                     let tray_x = tray_x0 + ((tray_avail - tray_exact_w) * 0.5).max(0.0);
                     let (tray_tip, _) = draw_power_tray(
                         &assets,
@@ -7379,15 +7451,26 @@ async fn main() {
                             1.0,
                         ),
                     );
+                    let max_tal = ascension.max_talisman_slots();
+                    let max_seal = ascension.max_seal_slots();
+                    let power_slots = max_tal + max_seal;
+                    let desk_tray_avail = (sw - 404.0 - 466.0).max(160.0);
+                    let desk_tray_gap = if desk_tray_avail < 320.0 { 3.0 } else { 6.0 };
+                    let desk_tray_tw = ((desk_tray_avail
+                        - 14.0
+                        - power_slots.saturating_sub(1) as f32 * desk_tray_gap)
+                        / power_slots as f32)
+                        .clamp(26.0, 52.0);
+                    let desk_tray_th = (desk_tray_tw * 1.154).clamp(40.0, 60.0);
                     let (tray_tip, _) = draw_power_tray(
                         &assets,
                         &mut ascension,
                         &sounds,
                         466.0,
                         48.0,
-                        52.0,
-                        60.0,
-                        6.0,
+                        desk_tray_tw,
+                        desk_tray_th,
+                        desk_tray_gap,
                         !input_blocked,
                         false,
                         silenced_count,
@@ -9505,7 +9588,10 @@ async fn main() {
                 }
 
                 let (g_cnt, j_cnt, k_cnt) = ascension.bag.material_counts();
-                let max_sp = ascension.max_spell_slots();
+                let max_tal = ascension.max_talisman_slots();
+                let max_seal = ascension.max_seal_slots();
+                let power_slots = max_tal + max_seal;
+                let max_sp = ascension.max_spell_slots().max(ascension.spells.len());
                 let (tray_x, sp_tray_x, tray_y, tray_tw, tray_th, tray_gap, cards_top) = if portrait_sh {
                     // Compact boss line + clickable Sac button + unified auto-fitted Power & Spells trays
                     let up_id = MetaProgress::boss_id(ascension.upcoming_boss);
@@ -9545,13 +9631,14 @@ async fn main() {
                         selected_workshop_digit = None;
                         modal = ActiveModal::BagWorkshop;
                     }
-                    let gap = 3.0f32;
-                    let total_tiles = (6 + max_sp) as f32;
-                    let fixed_overhead = 20.0 + 14.0 + 10.0 + (4 + max_sp) as f32 * gap;
-                    let tw = ((sw - fixed_overhead) / total_tiles).clamp(26.0, 42.0);
-                    let th = (tw * 1.24).clamp(32.0, 50.0);
-                    let power_exact_w = 6.0 * tw + 5.0 * gap + 14.0;
-                    let spell_exact_w = max_sp as f32 * tw + (max_sp.saturating_sub(1)) as f32 * gap;
+                    let total_slots = power_slots + max_sp;
+                    let gap = if total_slots >= 10 && sw < 420.0 { 2.0f32 } else { 3.0f32 };
+                    let total_gaps = (power_slots.saturating_sub(1) + max_sp.saturating_sub(1)) as f32;
+                    let fixed_overhead = 16.0 + 14.0 + 10.0 + total_gaps * gap;
+                    let tw = ((sw - fixed_overhead) / total_slots as f32).clamp(20.0, 42.0);
+                    let th = (tw * 1.24).clamp(28.0, 50.0);
+                    let power_exact_w = power_tray_width(max_tal, max_seal, tw, gap);
+                    let spell_exact_w = spells_tray_width(max_sp, tw, gap);
                     let combined_w = power_exact_w + 10.0 + spell_exact_w;
                     let tx = ((sw - combined_w) * 0.5).max(8.0);
                     let ty = top_h + 48.0;
@@ -9596,12 +9683,13 @@ async fn main() {
                     }
                     let tray_avail = (sw - 8.0 - 244.0).max(180.0);
                     let gap = 3.0f32;
-                    let total_tiles = (6 + max_sp) as f32;
-                    let fixed_overhead = 14.0 + 10.0 + (4 + max_sp) as f32 * gap;
-                    let tw = ((tray_avail - fixed_overhead) / total_tiles).clamp(24.0, 38.0);
-                    let th = (tw * 1.18).clamp(32.0, 44.0);
-                    let power_exact_w = 6.0 * tw + 5.0 * gap + 14.0;
-                    let spell_exact_w = max_sp as f32 * tw + (max_sp.saturating_sub(1)) as f32 * gap;
+                    let total_slots = power_slots + max_sp;
+                    let total_gaps = (power_slots.saturating_sub(1) + max_sp.saturating_sub(1)) as f32;
+                    let fixed_overhead = 14.0 + 10.0 + total_gaps * gap;
+                    let tw = ((tray_avail - fixed_overhead) / total_slots as f32).clamp(20.0, 38.0);
+                    let th = (tw * 1.18).clamp(28.0, 44.0);
+                    let power_exact_w = power_tray_width(max_tal, max_seal, tw, gap);
+                    let spell_exact_w = spells_tray_width(max_sp, tw, gap);
                     let combined_w = power_exact_w + 10.0 + spell_exact_w;
                     let tx = 244.0 + ((tray_avail - combined_w) * 0.5).max(0.0);
                     let ty = top_h + 16.0;
@@ -9618,6 +9706,20 @@ async fn main() {
                         selected_workshop_digit = None;
                         modal = ActiveModal::BagWorkshop;
                     }
+                    let min_tx = 396.0f32;
+                    let tray_sep = 14.0f32;
+                    let gap = 6.0f32;
+                    let total_slots = power_slots + max_sp;
+                    let total_gaps = (power_slots.saturating_sub(1) + max_sp.saturating_sub(1)) as f32;
+                    let tray_avail = (sw - min_tx - 16.0).max(260.0);
+                    let fixed_overhead = 14.0 + tray_sep + total_gaps * gap;
+                    let tw = ((tray_avail - fixed_overhead) / total_slots as f32).clamp(32.0, 50.0);
+                    let th = (tw * 1.32).clamp(44.0, 66.0);
+                    let power_exact_w = power_tray_width(max_tal, max_seal, tw, gap);
+                    let spell_exact_w = spells_tray_width(max_sp, tw, gap);
+                    let combined_w = power_exact_w + tray_sep + spell_exact_w;
+                    let tx = (sw - combined_w - 16.0).max(min_tx);
+
                     let up_id = MetaProgress::boss_id(ascension.upcoming_boss);
                     let up_def = meta.boss_defeats(up_id);
                     let up_best = meta.boss_best_score(up_id);
@@ -9649,16 +9751,12 @@ async fn main() {
                         &boss_preview,
                         80.0,
                         top_h + 62.0,
-                        (sw - 640.0).clamp(320.0, 560.0),
+                        (tx - 96.0).clamp(240.0, 560.0),
                         17.0,
                         21.0,
                         Color::from_rgba(255, 174, 152, 245),
                     );
-                    let (tw, th, gap) = (50.0f32, 66.0f32, 6.0f32);
-                    let power_exact_w = 6.0 * tw + 5.0 * gap + 14.0;
-                    let spell_exact_w = max_sp as f32 * tw + (max_sp.saturating_sub(1)) as f32 * gap;
-                    let tx = (sw - power_exact_w - spell_exact_w - 24.0).max(520.0);
-                    (tx, tx + power_exact_w + 12.0, top_h + 18.0, tw, th, gap, top_h + 128.0)
+                    (tx, tx + power_exact_w + tray_sep, top_h + 18.0, tw, th, gap, top_h + 128.0)
                 };
 
                 // Shop owned Power Tile Tray + Owned Spells Tray
@@ -10128,12 +10226,17 @@ async fn main() {
                     settings_save_feedback.as_deref(),
                     APP_VERSION,
                     layout.device_label(),
+                    cfg!(target_arch = "wasm32"),
                 );
                 if snd_flag != sounds.enabled {
                     sounds.set_enabled(snd_flag);
                 }
                 if act.test_gong {
                     sounds.play_gong();
+                } else if act.open_online {
+                    sounds.play_ui_click();
+                    modal = ActiveModal::None;
+                    save::open_online_modal();
                 } else if act.export_save {
                     sounds.play_ui_click();
                     let msg = save::export_save(&settings, sounds.enabled, &meta);
@@ -10628,10 +10731,54 @@ mod balance_tests {
 
         // Boss Devourer removes a valid pair cleanly
         let mut b = new_ascension_board(&res, &mut rng);
+        assert_eq!(b.remaining_count(), 52);
+        let free_start = (0..b.tiles.len()).filter(|&i| b.is_free(i)).count();
+        assert_eq!(free_start, 5, "Reserve Vault layout should expose 5 top tiles initially");
         let before = b.remaining_count();
         let devoured = b.devour_random_suit_pair();
         assert!(devoured.is_some());
         assert_eq!(b.remaining_count(), before - 2);
+
+        // Single vertical 3-tile stack: NOT a deadlock in Reserve mode with open stash slots,
+        // and unstacks cleanly via shuffle_remaining_ext when stash is full / non-Reserve.
+        let mut tower_board = new_ascension_board(&res, &mut rng);
+        tower_board.tiles = vec![
+            board::BoardTile {
+                pos: board::TilePos { x: 4, y: 2, z: 0 },
+                kind: TileKind::Bamboo(3),
+                material: TileMaterial::Normal,
+                active: true,
+            },
+            board::BoardTile {
+                pos: board::TilePos { x: 4, y: 2, z: 1 },
+                kind: TileKind::Circle(7),
+                material: TileMaterial::Normal,
+                active: true,
+            },
+            board::BoardTile {
+                pos: board::TilePos { x: 4, y: 2, z: 2 },
+                kind: TileKind::Bamboo(3),
+                material: TileMaterial::Normal,
+                active: true,
+            },
+        ];
+        assert_eq!(res.check_board_deadlock_reason(&tower_board), None);
+        tower_board.shuffle_remaining_ext(false, false, false);
+        assert!(
+            !tower_board.available_pairs().is_empty(),
+            "Shuffling a stuck 3-tile vertical tower must unstack it into a playable pair"
+        );
+
+        // 1 remaining tile matching a stashed tile must NOT trigger deadlock
+        let mut last_tile_board = new_ascension_board(&res, &mut rng);
+        last_tile_board.tiles = vec![board::BoardTile {
+            pos: board::TilePos { x: 4, y: 2, z: 0 },
+            kind: TileKind::Bamboo(9),
+            material: TileMaterial::Normal,
+            active: true,
+        }];
+        res.stash = vec![board::TileSpec::normal(TileKind::Bamboo(9))];
+        assert_eq!(res.check_board_deadlock_reason(&last_tile_board), None);
     }
 
     #[test]
@@ -10670,5 +10817,24 @@ mod layout_tests {
         let lp = LayoutProfile::detect(1280.0, 720.0, 0);
         assert!(!lp.portrait);
         assert!(!lp.phone_mode);
+    }
+
+    #[test]
+    fn power_and_spells_tray_widths_match_drawn_geometry() {
+        // Default 4 talismans + 2 seals
+        let w_default = power_tray_width(4, 2, 50.0, 6.0);
+        // Expanded 5 talismans + 3 seals (CeintureMaitre + AutelElargi)
+        let w_expanded = power_tray_width(5, 3, 50.0, 6.0);
+        // Right edge of last seal in draw_power_tray:
+        // div_x = max_tal * (tw + gap) + 3.0; seal_x0 = div_x + 11.0;
+        // last_seal_right = seal_x0 + (max_seal - 1) * (tw + gap) + tw
+        let expected_default = 4.0 * 56.0 + 14.0 + 1.0 * 56.0 + 50.0;
+        let expected_expanded = 5.0 * 56.0 + 14.0 + 2.0 * 56.0 + 50.0;
+        assert_eq!(w_default, expected_default);
+        assert_eq!(w_expanded, expected_expanded);
+        assert!(w_expanded > w_default);
+
+        assert_eq!(spells_tray_width(2, 50.0, 6.0), 106.0);
+        assert_eq!(spells_tray_width(3, 50.0, 6.0), 162.0);
     }
 }

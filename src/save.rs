@@ -712,6 +712,8 @@ unsafe extern "C" {
     fn mahjatro_online_run_start(ptr: *const u8, len: usize);
     fn mahjatro_online_run_submit(ptr: *const u8, len: usize);
     fn mahjatro_take_cloud_merge(ptr: *mut u8, max_len: usize) -> usize;
+    fn mahjatro_set_online_pill_visible(visible: u32);
+    fn mahjatro_open_online_modal();
 }
 
 /// Non-blocking notification to the JS bridge when a Classic/Daily run starts.
@@ -739,6 +741,28 @@ pub fn notify_online_run_submit(replay_json: &str) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let _ = replay_json;
+    }
+}
+
+/// Shows or hides the HTML `#online-pill` overlay so it only appears on the Main Menu
+/// and never overlaps in-game HUD buttons (`Parametres`, `Menu`, `Collection`, etc.).
+pub fn set_online_pill_visible(visible: bool) {
+    #[cfg(target_arch = "wasm32")]
+    unsafe {
+        mahjatro_set_online_pill_visible(if visible { 1 } else { 0 });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = visible;
+    }
+}
+
+/// Opens the HTML Online / Account / Cloud Save / Leaderboards modal from an in-game button.
+pub fn open_online_modal() {
+    #[cfg(target_arch = "wasm32")]
+    unsafe {
+        mahjatro_open_online_modal();
     }
 }
 

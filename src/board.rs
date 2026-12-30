@@ -669,6 +669,62 @@ impl Board {
         board
     }
 
+    /// Generates a Reserve-mode board using buffer-aware reverse-peeling so that:
+    /// - Pairs are intentionally split across depth (top tile stashed, partner buried underneath),
+    ///   nudging the player to actively use the Reserve buffer;
+    /// - The board is mathematically guaranteed solvable using at most `buffer_cap` buffer slots
+    ///   (e.g. `3` for a 4-slot Reserve, always keeping >= 1 slot of safety margin).
+    pub fn new_from_pairs_for_reserve(
+        positions: &[TilePos],
+        pairs: &[(TileSpec, TileSpec)],
+        seed: u64,
+        buffer_cap: usize,
+    ) -> Self {
+        assert!(
+            positions.len().is_multiple_of(2),
+            "Layout must have an even number of tiles"
+        );
+        assert_eq!(
+            positions.len(),
+            pairs.len() * 2,
+            "Pair count must match layout size"
+        );
+        let cap = buffer_cap.max(1);
+        let default_spec = pairs[0].0;
+        let mut best_board: Option<Board> = None;
+        let mut best_open_pairs = usize::MAX;
+
+        for trial in 0..10usize {
+            let trial_seed = seed.wrapping_add((trial as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+                ^ ((trial as u64) << 19);
+            let mut board = Self {
+                tiles: positions
+                    .iter()
+                    .map(|&pos| BoardTile {
+                        pos,
+                        kind: default_spec.kind,
+                        material: default_spec.material,
+                        active: true,
+                    })
+                    .collect(),
+                undo_stack: Vec::new(),
+                rng: Rng::new(trial_seed),
+            };
+            if board.assign_reserve_solvable_specs(pairs, cap) {
+                let open_pairs = board.available_pairs().len();
+                if open_pairs < best_open_pairs {
+                    best_open_pairs = open_pairs;
+                    best_board = Some(board);
+                    if open_pairs == 0 {
+                        break;
+                    }
+                }
+            }
+        }
+
+        best_board.unwrap_or_else(|| Self::new_from_pairs(positions, pairs, seed))
+    }
+
     /// Generates a solvable board with permanent `Stone` obstacle tiles and selects
     /// the tightest (lowest initial playable pair count) candidate across `difficulty_trials`.
     pub fn new_with_stones_and_difficulty(
@@ -766,6 +822,138 @@ impl Board {
             rng.shuffle(&mut all_pairs);
         }
         pool
+    }
+
+    /// Buffer-aware reverse-peeling for Reserve mode: simulates peeling tiles into a temporary
+    /// buffer of capacity `buffer_cap` (e.g. 3 < 4) and pairing them with deeper newly-uncovered
+    /// tiles, guaranteeing 100% solvability without ever requiring a full 4-slot buffer.
+    fn assign_reserve_solvable_specs(
+        &mut self,
+        pairs: &[(TileSpec, TileSpec)],
+        buffer_cap: usize,
+    ) -> bool {
+        let active_indices: Vec<usize> = self
+            .tiles
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| {
+                if t.active && t.material != TileMaterial::Stone {
+                    Some(i)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if active_indices.len() != pairs.len() * 2 {
+            return false;
+        }
+
+        let mut shuffled_pairs = pairs.to_vec();
+        self.rng.shuffle(&mut shuffled_pairs);
+
+        let mut sim_active = vec![false; self.tiles.len()];
+        for &idx in &active_indices {
+            sim_active[idx] = true;
+        }
+        let mut remaining_active = active_indices.len();
+        let mut sim_buf: Vec<(usize, i32)> = Vec::with_capacity(buffer_cap);
+        let mut assignment: Vec<(usize, usize)> = Vec::with_capacity(pairs.len());
+
+        while remaining_active > 0 {
+            let free: Vec<usize> = active_indices
+                .iter()
+                .copied()
+                .filter(|&idx| sim_active[idx] && self.is_free_in_mask(idx, &sim_active))
+                .collect();
+            if free.is_empty() {
+                return false;
+            }
+
+            let must_close = sim_buf.len() >= remaining_active || sim_buf.len() >= buffer_cap;
+            let can_stash =
+                sim_buf.len() < buffer_cap && remaining_active >= sim_buf.len() + 2;
+
+            let want_close = !sim_buf.is_empty()
+                && (must_close
+                    || (sim_buf.len() >= 2 && self.rng.gen_range(100) < 62)
+                    || (sim_buf.len() == 1 && self.rng.gen_range(100) < 35));
+
+            if want_close {
+                // Prefer pairing a stashed upper tile with a deeper newly-uncovered free tile
+                // so the player genuinely needs to use the Reserve buffer to dig down.
+                let mut best_choice: Option<(usize, usize)> = None;
+                let mut best_z_diff = i32::MIN;
+                for (buf_pos, &(_a_idx, a_z)) in sim_buf.iter().enumerate() {
+                    for &b_idx in &free {
+                        let diff = a_z - self.tiles[b_idx].pos.z;
+                        if diff > best_z_diff
+                            || (diff == best_z_diff && self.rng.gen_range(3) == 0)
+                        {
+                            best_z_diff = diff;
+                            best_choice = Some((buf_pos, b_idx));
+                        }
+                    }
+                }
+                let (buf_pos, b_idx) = best_choice.unwrap_or_else(|| {
+                    (0, free[self.rng.gen_range(free.len())])
+                });
+                let (a_idx, _) = sim_buf.remove(buf_pos);
+                sim_active[b_idx] = false;
+                remaining_active -= 1;
+                assignment.push((a_idx, b_idx));
+            } else if can_stash
+                && (sim_buf.len() < 2
+                    || free.len() < 2
+                    || self.rng.gen_range(100) < 75)
+            {
+                // Stash a top-layer free tile into the simulated Reserve buffer.
+                let max_z = free
+                    .iter()
+                    .map(|&idx| self.tiles[idx].pos.z)
+                    .max()
+                    .unwrap_or(0);
+                let top_free: Vec<usize> = free
+                    .iter()
+                    .copied()
+                    .filter(|&idx| self.tiles[idx].pos.z == max_z)
+                    .collect();
+                let a_idx = top_free[self.rng.gen_range(top_free.len())];
+                sim_active[a_idx] = false;
+                remaining_active -= 1;
+                sim_buf.push((a_idx, self.tiles[a_idx].pos.z));
+            } else if sim_buf.is_empty() && free.len() >= 2 {
+                // Occasional direct board pair for natural pacing.
+                let mut pool = free;
+                let i1 = self.rng.gen_range(pool.len());
+                let a_idx = pool.swap_remove(i1);
+                let i2 = self.rng.gen_range(pool.len());
+                let b_idx = pool[i2];
+                sim_active[a_idx] = false;
+                sim_active[b_idx] = false;
+                remaining_active -= 2;
+                assignment.push((a_idx, b_idx));
+            } else if !sim_buf.is_empty() {
+                let (a_idx, _) = sim_buf.remove(0);
+                let b_idx = free[self.rng.gen_range(free.len())];
+                sim_active[b_idx] = false;
+                remaining_active -= 1;
+                assignment.push((a_idx, b_idx));
+            } else {
+                return false;
+            }
+        }
+
+        if !sim_buf.is_empty() || assignment.len() != shuffled_pairs.len() {
+            return false;
+        }
+
+        for ((a, b), (sa, sb)) in assignment.into_iter().zip(shuffled_pairs.into_iter()) {
+            self.tiles[a].kind = sa.kind;
+            self.tiles[a].material = sa.material;
+            self.tiles[b].kind = sb.kind;
+            self.tiles[b].material = sb.material;
+        }
+        true
     }
 
     /// Assigns pairs (and an optional odd leftover tile) to currently active playable tiles
@@ -1380,6 +1568,60 @@ impl Board {
             .count()
     }
 
+    /// Returns true if any currently FREE non-Stone board tile matches any spec in `specs`
+    /// (used for Reserve stash playability & deadlock detection).
+    pub fn has_free_match_against_specs(
+        &self,
+        specs: &[TileSpec],
+        mirror_numbers: bool,
+        vortex_adjacent: bool,
+        jokers_disabled: bool,
+    ) -> bool {
+        if specs.is_empty() {
+            return false;
+        }
+        for (i, t) in self.tiles.iter().enumerate() {
+            if !t.active || t.material == TileMaterial::Stone || !self.is_free(i) {
+                continue;
+            }
+            let ts = t.spec();
+            if specs
+                .iter()
+                .any(|s| ts.matches_ext(s, mirror_numbers, vortex_adjacent, jokers_disabled))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Returns true if ANY remaining active non-Stone board tile (free or buried) matches
+    /// any spec in `specs` under the active rules.
+    pub fn has_any_match_against_specs(
+        &self,
+        specs: &[TileSpec],
+        mirror_numbers: bool,
+        vortex_adjacent: bool,
+        jokers_disabled: bool,
+    ) -> bool {
+        if specs.is_empty() {
+            return false;
+        }
+        for t in &self.tiles {
+            if !t.active || t.material == TileMaterial::Stone {
+                continue;
+            }
+            let ts = t.spec();
+            if specs
+                .iter()
+                .any(|s| ts.matches_ext(s, mirror_numbers, vortex_adjacent, jokers_disabled))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Returns true if any two remaining active non-Stone tiles can match under the active rules,
     /// ignoring whether they are currently free or blocked.
     pub fn has_any_possible_match_ext(
@@ -1467,6 +1709,38 @@ impl Board {
         }
 
         let leftover = leftovers.pop();
+
+        // If all remaining playable tiles are trapped in a single vertical stack (< 2 free tiles,
+        // e.g. a 2- or 3-tile tower after an auto-triplet/bomb), unstack them onto open z=0 slots
+        // so that shuffling genuinely makes the remaining pair playable.
+        let active_playable: Vec<usize> = self
+            .tiles
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| {
+                if t.active && t.material != TileMaterial::Stone {
+                    Some(i)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let free_playable = active_playable
+            .iter()
+            .filter(|&&i| self.is_free(i))
+            .count();
+        if active_playable.len() >= 2 && free_playable < 2 {
+            let count = active_playable.len() as i32;
+            let start_x = 6 - (count - 1).min(6);
+            for (k, &idx) in active_playable.iter().enumerate() {
+                self.tiles[idx].pos = TilePos {
+                    x: start_x + (k as i32) * 3,
+                    y: 3,
+                    z: 0,
+                };
+            }
+        }
+
         let _ = self.assign_solvable_specs(&pairs, leftover);
     }
 
@@ -1620,6 +1894,61 @@ pub fn ascension_layout() -> Vec<TilePos> {
 
     pos.push(TilePos { x: 6, y: 3, z: 3 });
     pos.push(TilePos { x: 8, y: 3, z: 3 });
+    pos
+}
+
+/// Tight 52-tile 5-layer interlocking Vault layout for the Reserve Ascension starter.
+/// Half-tile offsets lock the outer edges so only 5 top tiles are free initially,
+/// encouraging the player to dig downward using the 4-tile Reserve buffer.
+pub fn ascension_reserve_layout() -> Vec<TilePos> {
+    let mut pos = Vec::with_capacity(52);
+
+    // Layer 0: 4 rows x 5 cols = 20 tiles (all covered from above by Layer 1)
+    for row in 0..4 {
+        for col in 0..5 {
+            pos.push(TilePos {
+                x: col * 2,
+                y: row * 2,
+                z: 0,
+            });
+        }
+    }
+
+    // Layer 1: 4 rows x 4 cols = 16 tiles, offset by +1 in x (all covered by Layer 2)
+    for row in 0..4 {
+        for col in 0..4 {
+            pos.push(TilePos {
+                x: col * 2 + 1,
+                y: row * 2,
+                z: 1,
+            });
+        }
+    }
+
+    // Layer 2: 3 rows x 3 cols = 9 tiles, offset by +1 in y (all covered by Layer 3)
+    for row in 0..3 {
+        for col in 0..3 {
+            pos.push(TilePos {
+                x: col * 2 + 2,
+                y: row * 2 + 1,
+                z: 2,
+            });
+        }
+    }
+
+    // Layer 3: 2 rows x 3 cols = 6 tiles (4 outer corners free, 2 center tiles covered by Layer 4)
+    for row in 0..2 {
+        for col in 0..3 {
+            pos.push(TilePos {
+                x: col * 2 + 2,
+                y: row * 2 + 2,
+                z: 3,
+            });
+        }
+    }
+
+    // Layer 4: 1 crown tile (free) -> total 20 + 16 + 9 + 6 + 1 = 52 tiles
+    pos.push(TilePos { x: 4, y: 3, z: 4 });
     pos
 }
 
