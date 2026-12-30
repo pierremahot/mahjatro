@@ -5,7 +5,7 @@ HOST ?= 127.0.0.1
 WASM_TARGET := wasm32-unknown-unknown
 WASM_OUT := target/$(WASM_TARGET)/release/mahjatro.wasm
 
-.PHONY: help setup setup-zig check lint fmt fmt-check test test-all server wasm build dist serve clean
+.PHONY: help setup setup-zig check lint fmt fmt-check test test-all server wasm build dist deploy-pages serve clean
 
 help: ## Affiche la liste des commandes disponibles
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-12s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -48,6 +48,15 @@ dist: wasm ## Prepare le dossier statique dist/ comme la CI GitHub Pages
 	cp index.html manifest.json sw.js icon.svg mq_js_bundle.js dist/
 	cp $(WASM_OUT) dist/$(WASM_OUT)
 	touch dist/.nojekyll
+
+deploy-pages: dist ## Deploie dist/ manuellement sur la branche gh-pages (secours si CI indisponible)
+	@REMOTE_URL=$$(git remote get-url origin) && \
+	cd dist && \
+	git init -b gh-pages && \
+	git add -A && \
+	git commit -m "Deploy Mahjatro to GitHub Pages (manual)" && \
+	git push --force "$$REMOTE_URL" gh-pages && \
+	rm -rf .git
 
 serve: wasm ## Compile en WASM et lance un serveur local sur http://$(HOST):$(PORT)
 	@echo "Serveur Mahjatro : http://$(HOST):$(PORT)"
